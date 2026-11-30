@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
@@ -76,6 +77,8 @@ class CorsProxyServer:
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
+            # let browser pages read how long a 429 asks them to wait
+            expose_headers=["Retry-After"],
         )
 
         @app.middleware("http")
@@ -169,7 +172,12 @@ class CorsProxyServer:
             try:
                 retry_after = int(float(retry_after_header))
             except ValueError:
-                retry_after = None
+                # Retry-After may also be an HTTP date
+                try:
+                    when = parsedate_to_datetime(retry_after_header)
+                    retry_after = max(0, int((when - now).total_seconds()))
+                except (TypeError, ValueError, OverflowError):
+                    retry_after = None
 
         if status_code in self.long_backoff_statuses:
             attempts = 1
@@ -302,7 +310,8 @@ class CorsProxyServer:
         headers.pop("content-encoding", None)
 
         if status == 429 or status in self.long_backoff_statuses:
-            delay = self._register_backoff(host_key, status, headers.get("Retry-After"))
+            # httpx gives lower-case names: take the upstream's value out so only our (never shorter) delay is sent
+            delay = self._register_backoff(host_key, status, headers.pop("retry-after", None))
             headers["Retry-After"] = str(delay)
         else:
             self._clear_backoff(host_key)

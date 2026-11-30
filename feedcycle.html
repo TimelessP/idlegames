@@ -15,7 +15,8 @@
                       refresh, sheets, keys & boot
  NEW OPTIONAL STATE KEYS (older versions keep and ignore them):
   positions {mediaUrl: {t, d, at}}, nowPlaying {postId, url},
-  settings.view, settings.readerScale, settings.playbackRate
+  settings.view, settings.readerScale, settings.playbackRate,
+  hostRateLimits {host: until} ("too many requests" waits per site)
 ================================================================================
 -->
 <html lang="en" data-theme="system">
@@ -127,7 +128,7 @@ svg.i.fill { fill: currentColor; stroke: none; }
 .thumb img.real.now, #player .art img.real.now, .np .art img.real.now { transition: none; }
 .thumb .dur { z-index: 2; position: absolute; right: 3px; bottom: 3px; background: rgba(0,0,0,.75); color: #fff; font-size: .68em; padding: 0 .35em; border-radius: 3px; font-variant-numeric: tabular-nums; }
 .thumb .prog { z-index: 2; position: absolute; left: 0; bottom: 0; height: 3px; background: var(--bad); }
-.ttl { font-weight: 500; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ttl { font-weight: 500; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .unread .ttl { font-weight: 750; }
 .unread .ttl::before { content: ""; display: inline-block; width: .55em; height: .55em; border-radius: 50%; background: var(--accent); margin-right: .4em; vertical-align: .1em; }
 .meta { color: var(--text-2); font-size: .8em; display: flex; flex-wrap: wrap; gap: 0 .5em; margin-top: 2px; font-variant-numeric: tabular-nums; }
@@ -467,10 +468,11 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
           try{ await cache.put(req, stored); }catch{}
           return text;
         }
+        if(res.status === 429){ const e = new Error(`HTTP 429 Too Many Requests @ ${url}`); e.http = true; e.status = 429; e.retryAfter = retryAfterMs(res); throw e; }  // [FC3] report it (not the cached copy) so the wait is kept
         if(hit) return hit.text();
         const snippet = (text||'').slice(0,240).replace(/\s+/g,' ').trim();
         const detail = snippet ? ` (${snippet})` : '';
-        const httpErr = new Error(`HTTP ${res.status} ${res.statusText||''}${detail} @ ${url}`.trim()); httpErr.http = true; throw httpErr;  // [FC3] an HTTP error is an answer: do not ask the server again
+        const httpErr = new Error(`HTTP ${res.status} ${res.statusText||''}${detail} @ ${url}`.trim()); httpErr.http = true; httpErr.status = res.status; throw httpErr;  // [FC3] an HTTP error is an answer: do not ask the server again
       }
     }catch(e){ if(e && e.http) throw e; /* Cache API trouble: fall through to a plain fetch below */ }
     const controller = new AbortController();
@@ -482,7 +484,9 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     if(!res.ok){
       const snippet = (text||'').slice(0,240).replace(/\s+/g,' ').trim();
       const detail = snippet ? ` (${snippet})` : '';
-      throw new Error(`HTTP ${res.status} ${res.statusText||''}${detail} @ ${url}`.trim());
+      const err = new Error(`HTTP ${res.status} ${res.statusText||''}${detail} @ ${url}`.trim());
+      err.status = res.status; if(res.status === 429) err.retryAfter = retryAfterMs(res);
+      throw err;
     }
     return text;
   }
@@ -507,7 +511,7 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     }
     return { ...entry, retryIn: Math.max(0, entry.until - Date.now()) };
   }
-  function applyFeedRateLimit(feed){
+  function applyFeedRateLimit(feed, retryAfter=0){
     const feedId = typeof feed === 'string' ? feed : feed?.id;
     if(!feedId) return null;
     const now = Date.now();
@@ -515,7 +519,8 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     let attempt = existing? existing.attempt : 0;
     if(existing && existing.until <= now){ attempt = 0; }
     attempt += 1;
-    const delay = Math.min(RATE_LIMIT_BACKOFF_BASE_MS * (2 ** (attempt - 1)), RATE_LIMIT_BACKOFF_MAX_MS);
+    // [FC3] a Retry-After the server gave wins over our own back-off when it is longer
+    const delay = Math.max(Math.min(RATE_LIMIT_BACKOFF_BASE_MS * (2 ** (attempt - 1)), RATE_LIMIT_BACKOFF_MAX_MS), retryAfter||0);
     const entry = { attempt, until: now + delay, delay };
     feedRateLimit.set(feedId, entry);
     state.feedRateLimits = state.feedRateLimits || {};
@@ -530,6 +535,27 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     }
     saveState();
     return { ...entry, retryIn: delay };
+  }
+  // [FC3] "too many requests" waits per upstream site (www./m. ignored), kept across reloads in state.hostRateLimits {host: until}.
+  // Every fetch to that site (feeds, YouTube lookups, Open Graph images) waits until then, even one you ask for.
+  function retryAfterMs(res){
+    // readable through a proxy only if it sends Access-Control-Expose-Headers: Retry-After
+    const ra = (res && res.headers && res.headers.get('retry-after') || '').trim();
+    const ms = /^\d+$/.test(ra) ? ra * 1000 : (Date.parse(ra) || 0) - Date.now();
+    return ms > 0 ? ms : 0;
+  }
+  function hostKey(u){ return (safeHost(u) || '').toLowerCase().replace(/^(www|m)\./, ''); }
+  function hostBackoffUntil(u){
+    const k = hostKey(u), map = state.hostRateLimits; if(!k || !map || !map[k]) return 0;
+    if(map[k] <= Date.now()){ delete map[k]; saveState(); return 0; }
+    return map[k];
+  }
+  function setHostBackoff(u, ms){
+    const k = hostKey(u); if(!k || !(ms > 0)) return 0;
+    state.hostRateLimits = state.hostRateLimits || {};
+    state.hostRateLimits[k] = Math.max(state.hostRateLimits[k] || 0, Date.now() + ms);
+    saveState();
+    return state.hostRateLimits[k];
   }
   function clearFeedRateLimit(feedId){
     if(!feedId) return;
@@ -1463,6 +1489,7 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     const host = safeHost(normalized) || '';
     const until = ogFetchState.hostBackoff.get(host) || 0;
     if (until && Date.now() < until) return null;
+    if (hostBackoffUntil(normalized)) return null;   // [FC3] the site asked us to wait (429)
 
     if (ogFetchState.inFlight.has(normalized)) return ogFetchState.inFlight.get(normalized);
 
@@ -1501,7 +1528,8 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
         if (!html) {
           if (lastErr && /HTTP 429/.test(lastErr.message||'')) {
             const cooldown = manualOnlyProxy ? ogFetchLimits.manualHostCooldownMs : ogFetchLimits.hostCooldownMs;
-            ogFetchState.hostBackoff.set(host, Date.now() + cooldown);
+            ogFetchState.hostBackoff.set(host, Date.now() + Math.max(cooldown, lastErr.retryAfter||0));
+            setHostBackoff(normalized, lastErr.retryAfter || RATE_LIMIT_BACKOFF_BASE_MS);   // [FC3] feeds on this site wait too
           }
           return null;
         }
@@ -1516,7 +1544,8 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
         const msg = e?.message||'';
         if (/HTTP 429/.test(msg)) {
           const cooldown = manualOnlyProxy ? ogFetchLimits.manualHostCooldownMs : ogFetchLimits.hostCooldownMs;
-          ogFetchState.hostBackoff.set(host, Date.now() + cooldown);
+          ogFetchState.hostBackoff.set(host, Date.now() + Math.max(cooldown, e.retryAfter||0));
+          setHostBackoff(normalized, e.retryAfter || RATE_LIMIT_BACKOFF_BASE_MS);
         }
         dbg('Failed to extract Open Graph image from', articleUrl, e);
         return null;
@@ -1528,6 +1557,76 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     ogFetchState.cache.set(normalized, result);
     ogFetchState.inFlight.delete(normalized);
     return result;
+  }
+
+  // [FC3] YouTube channel pages (youtube.com/@handle, /channel/UC..., /c/name, /user/name) -> their RSS feed.
+  // Returns the canonical channel page address, or null when the address is not a YouTube channel page.
+  function youTubeChannelPage(u){
+    let x; try{ x = new URL(/^https?:\/\//i.test(u||'') ? u : 'https://' + u); }catch{ return null; }
+    if(!/^(www\.|m\.)?youtube\.com$/i.test(x.hostname)) return null;
+    const m = /^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)/.exec(x.pathname);
+    return m ? 'https://www.youtube.com/' + m[1] : null;
+  }
+  // Loads the channel page through the CORS proxy and reads its RSS <link>.
+  // Resolves {url, title}; on failure {url:'', rateLimited, retryAt} (retryAt only when the proxy exposes Retry-After); null if not a channel page.
+  async function resolveYouTubeFeed(u){
+    const page = youTubeChannelPage(u); if(!page) return null;
+    const feedFor = id => `https://www.youtube.com/feeds/videos.xml?channel_id=${id}`;
+    const direct = /^https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{20,})$/.exec(page);
+    if(direct) return { url: feedFor(direct[1]), title: '' };
+    const waitUntil = hostBackoffUntil(page);   // YouTube already told us to wait
+    if(waitUntil) return { url: '', title: '', rateLimited: true, retryAt: waitUntil };
+    let rateLimited = false, retryAt = 0;
+    for(const c of getProxyCandidates().slice(0, 3)){
+      let html = '';
+      try{
+        const ctl = new AbortController(); const to = setTimeout(()=> ctl.abort(), FETCH_TIMEOUT_MS);
+        try{
+          // ucbcb=1 skips YouTube's cookie-consent interstitial, which proxies that forward a browser User-Agent otherwise get
+          const res = await fetch(buildProxiedUrl(page + '?ucbcb=1', c), { signal: ctl.signal });
+          if(res.status === 429){
+            rateLimited = true;
+            const ms = retryAfterMs(res), at = setHostBackoff(page, ms || RATE_LIMIT_BACKOFF_BASE_MS);
+            if(ms && (!retryAt || at < retryAt)) retryAt = at;   // only a wait the server stated is shown to the user
+          }
+          if(!res.ok) throw new Error(`HTTP ${res.status}`);
+          html = await res.text();
+        }finally{ clearTimeout(to); }
+      }catch(e){
+        if(typeof c !== 'string') recordProxyResult(c.name, false);
+        dbg('YouTube channel lookup failed via', typeof c === 'string' ? 'manual proxy' : c.name, e);
+        continue;
+      }
+      html = maybeExtractXmlFromJson(html) || html;
+      // YouTube emits the RSS <link> and og: <meta> tags inside <body>, so collect those tags from the whole page and parse only them
+      const doc = new DOMParser().parseFromString((html.match(/<(?:link|meta)\b[^>]*>/gi) || []).join(''), 'text/html');
+      const attr = (sel, a) => (doc.querySelector(sel)?.getAttribute(a) || '').trim();
+      const idFrom = s => (/channel_id=(UC[\w-]{20,})/.exec(s) || /\/channel\/(UC[\w-]{20,})/.exec(s) || [])[1];
+      const id = idFrom(attr('link[rel="alternate"][type="application/rss+xml"]', 'href'))
+        || idFrom(attr('meta[property="og:url"]', 'content'))
+        || idFrom(attr('link[rel="canonical"]', 'href'))
+        || (/"externalId"\s*:\s*"(UC[\w-]{20,})"/.exec(html) || [])[1];
+      if(!id) continue;   // e.g. a consent page instead of the channel: try the next proxy
+      if(typeof c !== 'string') recordProxyResult(c.name, true);
+      return { url: feedFor(id), title: attr('meta[property="og:title"]', 'content') };
+    }
+    return { url: '', title: '', rateLimited, retryAt };
+  }
+  // Swaps YouTube channel page addresses in freshly added feeds for their RSS feed (id follows the address).
+  async function resolveYouTubeFeedsInPlace(feeds){
+    let changed = 0, failed = 0, rateLimited = false, retryAt = 0;
+    for(const f of feeds){
+      if(!youTubeChannelPage(f.url)) continue;
+      if(rateLimited){ failed++; continue; }   // the proxy is backing off YouTube: do not keep asking
+      const yt = await resolveYouTubeFeed(f.url).catch(() => null);
+      if(!yt || !yt.url){ failed++; if(yt && yt.rateLimited){ rateLimited = true; retryAt = yt.retryAt; } continue; }
+      const id = hashId(yt.url);
+      if(state.feeds.some(x => x !== f && (x.id === id || x.url === yt.url))) state.feeds = state.feeds.filter(x => x !== f);
+      else { if((!f.title || f.title === f.url) && yt.title) f.title = yt.title; f.url = yt.url; f.id = id; }
+      changed++;
+    }
+    if(changed) saveState();
+    return { changed, failed, rateLimited, retryAt };
   }
 
   function extractChannelImages(doc){
@@ -1585,8 +1684,15 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
       err.retryIn = activeRateLimit.retryIn;
       throw err;
     }
+    const hostUntil = hostBackoffUntil(feed.url);   // [FC3] another fetch to this site was told to wait
+    if(hostUntil){
+      const err = new Error('Rate limit active');
+      err.code = 'RATE_LIMIT';
+      err.retryIn = hostUntil - Date.now();
+      throw err;
+    }
     const candidates = getProxyCandidates();
-    let xml=''; let lastErr=null; let used=null; let usedUrl=null;
+    let xml=''; let lastErr=null; let used=null; let usedUrl=null; let got429=false; let retryAfter=0;
     for(const c of candidates){
       if(typeof c !== 'string'){
         const until = proxyTempDisabledUntil.get(c.name)||0; if(until && Date.now()<until) continue;
@@ -1604,9 +1710,11 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
           xml = text; used = (typeof c==='string')?'Manual':c.name; usedUrl=url; break;
         }catch(e){
           lastErr = e;
+          if(e && (e.status === 429 || /HTTP 429/.test(e.message||''))){ got429 = true; retryAfter = Math.max(retryAfter, e.retryAfter||0); }
           if(typeof c !== 'string'){
             recordProxyResult(c.name, false);
             const msg = String(e && e.message || e || '');
+            if(/HTTP 429/.test(msg)){ proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS/2); break; }   // [FC3] no cache-busted retry after "too many requests"
             // If the proxy returns 400, our request format/target is rejected; cooldown this proxy to stop repeats.
             if(/HTTP 400/.test(msg)){
               proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS);
@@ -1634,8 +1742,9 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
         err.code = 'NOT_FOUND';
         throw err;
       }
-      if(/HTTP 429/.test(msg)){
-        const penalty = applyFeedRateLimit(feed);
+      if(got429 || /HTTP 429/.test(msg)){
+        const penalty = applyFeedRateLimit(feed, retryAfter);
+        setHostBackoff(feed.url, retryAfter || RATE_LIMIT_BACKOFF_BASE_MS);   // [FC3] other feeds on this site wait too
         const err = new Error(`HTTP 429 (retry in ${penalty? Math.ceil(penalty.delay/1000)+'s' : 'later'})`);
         err.code = 'RATE_LIMIT';
         err.retryIn = penalty?.delay || RATE_LIMIT_BACKOFF_BASE_MS;
@@ -1856,6 +1965,10 @@ const btnHTML = (icon, label) => `${icon}<span class="lbl">${label}</span>`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fmtClock = sec => { if (!isFinite(sec) || sec < 0) sec = 0; sec = Math.floor(sec); const hh = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60; return hh ? `${hh}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`; };
 const fmtIn = t => { const m = Math.round((t - Date.now()) / 60000); return m <= 0 ? 'now' : m < 60 ? `in ${m} min` : `in ${Math.round(m / 60)} h`; };
+/** why a YouTube channel lookup failed, with the proxy's wait time when it shared one */
+const ytLookupFailText = r => r && r.rateLimited
+  ? `The proxy is limiting requests to YouTube right now. Please try again ${r.retryAt ? fmtIn(r.retryAt) : 'later'}.`
+  : 'Could not find the feed for this YouTube channel. Please try again in a moment.';
 const fmtSigned = s => (s < 0 ? '−' : '+') + fmtClock(Math.abs(s));
 function fmtAgo(d) {
   const t = typeof d === 'number' ? d : Date.parse(d || ''); if (!t || isNaN(t)) return '';
@@ -2545,22 +2658,29 @@ const REFRESH = {
   async run(list, { force = false, quiet = false } = {}) {
     if (this.active) { this.queued = { list, force, quiet }; return; }
     list = list.filter(f => isFeedEnabled(f)); if (!list.length) return;
-    if (force) { const recent = list.filter(f => Date.now() - ((state.lastFetchAttempt || {})[f.id] || 0) < 60000); list = list.filter(f => !recent.includes(f));   // a feed checked in the last minute is not asked again
-      if (!list.length) { if (!quiet) toast('Everything was checked less than a minute ago.'); return; } }
+    // [FC3] a feed is only fetched once it is due (its refresh interval, a failed attempt's retry, any "too many requests" wait), even when you press Refresh
+    const now = Date.now(), waiting = list.filter(f => now < this.due(f)); list = list.filter(f => !waiting.includes(f));
+    for (const f of waiting) { const why = this.waitReason(f); if (why) this.errors[f.id] = why; }
+    if (!list.length) {
+      this.progress(); LAYERS.refreshAll();
+      if (!quiet) toast(waiting.length === 1 ? `This feed is not due yet. Next check ${fmtIn(this.due(waiting[0]))}.` : `No feeds are due yet. Next check ${fmtIn(Math.min(...waiting.map(f => this.due(f))))}.`);
+      if (this.queued) { const q = this.queued; this.queued = null; this.run(q.list, q); }
+      return;
+    }
     this.active = true; this.done = 0; this.total = list.length; this.progress();
     forceNetwork = !!force;
     pruneCacheEntries().catch(e => dbg('Cache prune failed', e));
-    let ok = 0, fail = 0;
+    let ok = 0, fail = 0, later = waiting.length;
     for (const f of list) {
-      const rl = getFeedRateLimit(f.id);
-      if (rl) this.errors[f.id] = `Paused after "too many requests"; retrying in ${Math.ceil(rl.retryIn / 60000)} min`;
+      const why = this.waitReason(f);   // e.g. an earlier feed in this run was told to wait by the same site
+      if (why) { this.errors[f.id] = why; later++; }
       else try { await refreshFeed(f, { force, usedProxies: new Set() }); state.lastFetch[f.id] = Date.now(); delete this.errors[f.id]; ok++; }
-      catch (e) { this.errors[f.id] = friendlyError(e && e.message); fail++; }
+      catch (e) { this.errors[f.id] = (e && e.code === 'RATE_LIMIT' && this.waitReason(f)) || friendlyError(e && e.message); fail++; }
       this.done++; saveState(); this.progress(); renderArticles(); LAYERS.refreshAll(); await sleep(60);   // saved per feed: a reload mid-refresh does not start again
     }
     forceNetwork = false; saveState(); this.active = false; this.progress();
     VIEW.render(); LAYERS.refreshAll();
-    if (!quiet) toast(`Updated ${ok} feed${ok === 1 ? '' : 's'}${fail ? `, ${fail} failed` : ''}.`, fail ? { type: 'error', action: { label: 'Details', fn: () => SHEETS.subs() } } : {});
+    if (!quiet) toast(`Updated ${ok} feed${ok === 1 ? '' : 's'}${fail ? `, ${fail} failed` : ''}${later ? `, ${later} not due yet` : ''}.`, fail ? { type: 'error', action: { label: 'Details', fn: () => SHEETS.subs() } } : {});
     if (this.queued) { const q = this.queued; this.queued = null; this.run(q.list, q); }
   },
   progress() {
@@ -2570,7 +2690,10 @@ const REFRESH = {
   },
   /** when a feed may next be fetched: its interval after a success; after a failed attempt, the shorter of its interval and 15 minutes (429s also have the engine's growing back-off) */
   due(f) { const iv = (f.refreshMinutes || state.settings.refreshMinutes || 30) * 60000, ok = state.lastFetch[f.id] || 0, tried = (state.lastFetchAttempt || {})[f.id] || 0, rl = getFeedRateLimit(f.id);
-    return Math.max(ok + iv, tried + Math.min(iv, 15 * 60000), rl ? Date.now() + rl.retryIn : 0); },
+    return Math.max(ok + iv, tried + Math.min(iv, 15 * 60000), rl ? Date.now() + rl.retryIn : 0, hostBackoffUntil(f.url)); },
+  /** the "too many requests" pause on a feed (its own, or its site's), in words; '' when there is none */
+  waitReason(f) { const rl = getFeedRateLimit(f.id), until = Math.max(rl ? Date.now() + rl.retryIn : 0, hostBackoffUntil(f.url));
+    return until > Date.now() ? `Paused: the site asked us to slow down (429). Next try ${fmtIn(until)}.` : ''; },
   stale() { const now = Date.now(); return state.feeds.filter(f => isFeedEnabled(f) && !getFeedRateLimit(f.id) && now >= this.due(f)); },
 };
 /** plain words for the usual feed failures */
@@ -2640,11 +2763,11 @@ const SHEETS = {
         for (const [g, feeds] of groups) {
           b.append(h('div', { class: 'grp', text: g }));
           for (const f of feeds) {
-            const err = REFRESH.errors[f.id], off = !isFeedEnabled(f), rl = getFeedRateLimit(f.id), n404 = (state.feed404Counts || {})[f.id];
-            const status = off ? (n404 >= 3 ? 'Switched off after 3 "not found" answers. Check the address, then switch it back on.' : 'Switched off') : rl ? `Paused (rate limited), retry in ${Math.ceil(rl.retryIn / 60000)} min` : err ? err : state.lastFetch[f.id] ? `${counts.get(f.id) || 0} article${counts.get(f.id) === 1 ? '' : 's'} · updated ${fmtAgo(state.lastFetch[f.id])} · next check ${fmtIn(REFRESH.due(f))}` : 'Not fetched yet';
+            const err = REFRESH.errors[f.id], off = !isFeedEnabled(f), rl = REFRESH.waitReason(f), n404 = (state.feed404Counts || {})[f.id], due = REFRESH.due(f), notDue = Date.now() < due;
+            const status = off ? (n404 >= 3 ? 'Switched off after 3 "not found" answers. Check the address, then switch it back on.' : 'Switched off') : rl ? rl : err ? err : state.lastFetch[f.id] ? `${counts.get(f.id) || 0} article${counts.get(f.id) === 1 ? '' : 's'} · updated ${fmtAgo(state.lastFetch[f.id])} · next check ${fmtIn(REFRESH.due(f))}` : 'Not fetched yet';
             b.append(h('div', { class: 'subrow' + (off ? ' off' : '') }, h('div', {}, h('b', { text: f.title || f.url }), h('small', { class: err || off || rl ? 'err' : null, text: status })),
               h('div', { class: 'acts' },
-                h('button', { class: 'btn icon', type: 'button', 'aria-label': `Refresh ${f.title || f.url}`, title: 'Refresh now', html: ICON.refresh, disabled: off || REFRESH.active || null, onclick: () => REFRESH.run([f], { force: true }) }),
+                h('button', { class: 'btn icon', type: 'button', 'aria-label': `Refresh ${f.title || f.url}`, title: notDue && !off ? `Not due yet: next check ${fmtIn(due)}` : 'Refresh now', html: ICON.refresh, disabled: off || REFRESH.active || notDue || null, onclick: () => REFRESH.run([f], { force: true }) }),
                 h('button', { class: 'btn icon', type: 'button', 'aria-label': `Edit ${f.title || f.url}`, title: 'Edit', html: ICON.edit, onclick: () => this.editSub(f.id) }),
                 h('button', { class: 'btn icon danger', type: 'button', 'aria-label': `Remove ${f.title || f.url}`, title: 'Remove', html: ICON.trash, onclick: () => DATA.confirm('Remove subscription?', `"${f.title || f.url}" and its articles, favourites and tags will be removed from this device.`, 'Remove', () => removeSubscription(f.id), true) }))));
           }
@@ -2660,21 +2783,30 @@ const SHEETS = {
       const url = h('input', { class: 'inp', id: 'add-url', type: 'url', placeholder: 'https://example.com/feed.xml', autocomplete: 'off', 'data-autofocus': '' }), cat = h('input', { class: 'inp', id: 'add-cat', list: 'cat-list', placeholder: 'For example: News, Podcasts' });
       const msg = h('p', { class: 'help', 'aria-live': 'polite' });
       const cats = [...new Set([...(state.categories || []), ...state.feeds.map(f => f.category)].filter(Boolean))].sort();
+      let busy = false;
+      const addBtn = h('button', { class: 'btn primary', type: 'button', html: btnHTML(ICON.plus, 'Add'), onclick: () => go() });
       const go = async () => {
+        if (busy) return;
         let u = url.value.trim(); if (!u) { msg.textContent = 'Please enter the address of a feed.'; return; }
         if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
-        const yt = /youtube\.com\/channel\/(UC[\w-]{20,})/.exec(u); if (yt) u = `https://www.youtube.com/feeds/videos.xml?channel_id=${yt[1]}`;
         try { new URL(u); } catch (e) { msg.textContent = 'That does not look like a web address.'; return; }
+        let title = u;
+        if (youTubeChannelPage(u)) {
+          busy = true; addBtn.disabled = true; msg.textContent = 'Looking up the feed for this YouTube channel...';
+          const yt = await resolveYouTubeFeed(u).catch(() => null); busy = false; addBtn.disabled = false;
+          if (!yt || !yt.url) { msg.textContent = ytLookupFailText(yt); return; }
+          u = yt.url; if (yt.title) title = yt.title;
+        }
         const id = hashId(u); if (state.feeds.find(f => f.id === id || f.url === u)) { msg.textContent = 'You already subscribe to this feed.'; return; }
-        const feed = { id, url: u, title: u, category: cat.value.trim(), enabled: true }; state.feeds.push(feed); saveState();
+        const feed = { id, url: u, title, category: cat.value.trim(), enabled: true }; state.feeds.push(feed); saveState();
         msg.textContent = 'Added. Fetching it now...'; LAYERS.back(); VIEW.render(); LAYERS.refreshAll();
         await REFRESH.run([feed], { force: true, quiet: true });
         if (!REFRESH.errors[id]) toast(`Subscribed to ${feed.title}.`, { action: { label: 'Show', fn: () => FILTERS.set({ subscription: id }) } });
         else toast(`Added, but it could not be fetched: ${REFRESH.errors[id]}`, { type: 'error', action: { label: 'Details', fn: () => SHEETS.subs() } });
       };
-      b.append(h('div', { class: 'field' }, h('label', { for: 'add-url', text: 'Feed address' }), url, h('span', { class: 'help', text: 'RSS or Atom. For a YouTube channel, paste its youtube.com/channel/... address.' })),
+      b.append(h('div', { class: 'field' }, h('label', { for: 'add-url', text: 'Feed address' }), url, h('span', { class: 'help', text: 'RSS or Atom. For a YouTube channel, paste its address, for example youtube.com/@name.' })),
         h('div', { class: 'field' }, h('label', { for: 'add-cat', text: 'Category (optional)' }), cat, h('datalist', { id: 'cat-list' }, ...cats.map(c => h('option', { value: c })))), msg,
-        h('div', { class: 'bar' }, h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => LAYERS.back() }), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', html: btnHTML(ICON.plus, 'Add'), onclick: go })));
+        h('div', { class: 'bar' }, h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => LAYERS.back() }), h('span', { class: 'grow' }), addBtn));
       url.addEventListener('keyup', e => { if (e.key === 'Enter') go(); });
     });
   },
@@ -2685,9 +2817,20 @@ const SHEETS = {
       const c = h('input', { class: 'inp', id: 'e-cat', maxlength: '80', list: 'e-cats', value: feed.category || '' }), r = h('input', { class: 'inp', id: 'e-ref', type: 'number', min: '5', max: '1440', step: '5', placeholder: `default (${state.settings.refreshMinutes || 30})`, value: feed.refreshMinutes || '' });
       const en = h('input', { type: 'checkbox', id: 'e-en' }); en.checked = isFeedEnabled(feed); const msg = h('p', { class: 'help', 'aria-live': 'polite' });
       const cats = [...new Set([...(state.categories || []), ...state.feeds.map(f => f.category)].filter(Boolean))].sort();
-      const save = () => {
-        const title = t.value.trim(), url = u.value.trim(); if (!title || !url) { msg.textContent = 'Title and address are required.'; return; }
+      let busy = false;
+      const saveBtn = h('button', { class: 'btn primary', type: 'button', text: 'Save', onclick: () => save() });
+      const save = async () => {
+        if (busy) return;
+        let title = t.value.trim(), url = u.value.trim(); if (!title || !url) { msg.textContent = 'Title and address are required.'; return; }
         try { new URL(url, location.href); } catch (e) { msg.textContent = 'That address is not valid.'; return; }
+        if (youTubeChannelPage(url)) {
+          busy = true; saveBtn.disabled = true; msg.textContent = 'Looking up the feed for this YouTube channel...';
+          const yt = await resolveYouTubeFeed(url).catch(() => null); busy = false; saveBtn.disabled = false;
+          if (!yt || !yt.url) { msg.textContent = ytLookupFailText(yt); return; }
+          if ((title === url || title === feed.url) && yt.title) title = yt.title;
+          url = yt.url; u.value = url; t.value = title;
+        }
+        if (url !== feed.url) { delete state.lastFetch[feed.id]; delete (state.lastFetchAttempt || {})[feed.id]; clearFeedRateLimit(feed.id); delete REFRESH.errors[feed.id]; }   // a new address is due straight away
         feed.title = title; feed.url = url; feed.category = c.value.trim(); const rm = parseInt(r.value, 10); if (!isNaN(rm) && rm >= 5) feed.refreshMinutes = rm; else delete feed.refreshMinutes;
         const was = !isFeedEnabled(feed); feed.enabled = en.checked; if (feed.enabled && was) resetFeed404(feed.id);
         saveState(); LAYERS.back(); VIEW.render(); LAYERS.refreshAll(); toast('Subscription saved.');
@@ -2695,7 +2838,7 @@ const SHEETS = {
       b.append(h('div', { class: 'field' }, h('label', { for: 'e-title', text: 'Title' }), t), h('div', { class: 'field' }, h('label', { for: 'e-url', text: 'Feed address' }), u),
         h('div', { class: 'field' }, h('label', { for: 'e-cat', text: 'Category' }), c, h('datalist', { id: 'e-cats' }, ...cats.map(x => h('option', { value: x })))),
         h('div', { class: 'field' }, h('label', { for: 'e-ref', text: 'Refresh every (minutes)' }), r), h('label', { class: 'check' }, en, h('span', { text: 'Fetch this feed' })), msg,
-        h('div', { class: 'bar' }, h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => LAYERS.back() }), h('span', { class: 'grow' }), h('button', { class: 'btn primary', type: 'button', text: 'Save', onclick: save })));
+        h('div', { class: 'bar' }, h('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => LAYERS.back() }), h('span', { class: 'grow' }), saveBtn));
     });
   },
   prefs() {
@@ -2785,7 +2928,13 @@ function start() {
   new ResizeObserver(() => fitTop()).observe(byId('top'));
   matchMedia('(min-width: 1100px) and (min-aspect-ratio: 1/1)').addEventListener('change', () => { if (VIEW.wide()) { if (READER.layer) { const id = READER.id; LAYERS.closeAll(); setTimeout(() => READER.open(id), 80); } else if (READER.id) READER.open(READER.id); else READER.emptyPane(); } });
   byId('opmlFile').addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; const before = new Set(state.feeds.map(x => x.id)); importOPMLText(await f.text()); e.target.value = '';
-    const added = state.feeds.filter(x => !before.has(x.id)); LAYERS.refreshAll(); VIEW.render(); toast(`Imported ${added.length} new subscription${added.length === 1 ? '' : 's'}.`); if (added.length) REFRESH.run(added, { force: true, quiet: true }); });
+    const ytCount = state.feeds.filter(x => !before.has(x.id) && youTubeChannelPage(x.url)).length;
+    let yt = { failed: 0 };
+    if (ytCount) { toast(`Looking up ${ytCount} YouTube channel feed${ytCount === 1 ? '' : 's'}...`); yt = await resolveYouTubeFeedsInPlace(state.feeds.filter(x => !before.has(x.id))); }
+    const added = state.feeds.filter(x => !before.has(x.id)), ytFailed = yt.failed; LAYERS.refreshAll(); VIEW.render();
+    const ytWhen = yt.rateLimited ? ` The proxy is limiting requests to YouTube; try again ${yt.retryAt ? fmtIn(yt.retryAt) : 'later'}.` : '';
+    toast(`Imported ${added.length} new subscription${added.length === 1 ? '' : 's'}.` + (ytFailed ? ` ${ytFailed} YouTube channel${ytFailed === 1 ? '' : 's'} could not be looked up; open ${ytFailed === 1 ? 'it' : 'them'} in Subscriptions and press Save to try again.${ytWhen}` : ''), ytFailed ? { type: 'error' } : undefined);
+    if (added.length) REFRESH.run(added, { force: true, quiet: true }); });
   addEventListener('pagehide', () => PLAYER.savePos(true));
   READER.emptyPane(); VIEW.render(); fitTop(); PLAYER.update();
   // cached feeds first (instant), then only the stale ones from the network
