@@ -429,6 +429,15 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     }
     return targetUrl;
   }
+  // A public proxy that failed is skipped for a while (by getProxyCandidates), so it is not asked again and again:
+  // other 4xx (e.g. 401/403: it wants an API key or blocks us) for PROXY_DISABLE_MS; 429, 5xx and network errors for half that.
+  function coolDownProxy(c, err){
+    if(!c || typeof c === 'string') return;   // your own proxy is always used
+    recordProxyResult(c.name, false);
+    const msg = String(err && err.message || err || '');
+    if(/HTTP 4\d\d/.test(msg) && !/HTTP 429/.test(msg)) proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS);
+    else if(/HTTP 429|HTTP 5\d\d/.test(msg) || /Failed to fetch|TypeError|NetworkError|ERR_/i.test(msg)) proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS/2);
+  }
   function getProxyCandidates(){
     const manual = state.settings.corsProxy?.trim();
     if(manual){
@@ -1507,9 +1516,7 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
             if (html) break;
           } catch (e) {
             lastErr = e;
-            if (typeof c !== 'string') {
-              recordProxyResult(c.name, false);
-            }
+            coolDownProxy(c, e);
             const msg = e?.message||'';
             if (!/403|CORS/i.test(msg)) {
               dbg('Open Graph proxy attempt failed:', msg);
@@ -1568,7 +1575,8 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     return m ? 'https://www.youtube.com/' + m[1] : null;
   }
   // Loads the channel page through the CORS proxy and reads its RSS <link>.
-  // Resolves {url, title}; on failure {url:'', rateLimited, retryAt} (retryAt only when the proxy exposes Retry-After); null if not a channel page.
+  // Resolves {url, title}; on failure {url:'', rateLimited, retryAt, unreachable, ownProxy} (retryAt only when the proxy exposes Retry-After;
+  // unreachable: no proxy returned the page at all); null if not a channel page.
   async function resolveYouTubeFeed(u){
     const page = youTubeChannelPage(u); if(!page) return null;
     const feedFor = id => `https://www.youtube.com/feeds/videos.xml?channel_id=${id}`;
@@ -1576,8 +1584,10 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
     if(direct) return { url: feedFor(direct[1]), title: '' };
     const waitUntil = hostBackoffUntil(page);   // YouTube already told us to wait
     if(waitUntil) return { url: '', title: '', rateLimited: true, retryAt: waitUntil };
-    let rateLimited = false, retryAt = 0;
-    for(const c of getProxyCandidates().slice(0, 3)){
+    let rateLimited = false, retryAt = 0, reached = false;
+    // public proxies that just failed are skipped (getProxyCandidates would hand them all back once every one has failed)
+    const usable = getProxyCandidates().filter(c => typeof c === 'string' || !(proxyTempDisabledUntil.get(c.name) > Date.now()));
+    for(const c of usable.slice(0, 3)){
       let html = '';
       try{
         const ctl = new AbortController(); const to = setTimeout(()=> ctl.abort(), FETCH_TIMEOUT_MS);
@@ -1593,10 +1603,11 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
           html = await res.text();
         }finally{ clearTimeout(to); }
       }catch(e){
-        if(typeof c !== 'string') recordProxyResult(c.name, false);
+        coolDownProxy(c, e);
         dbg('YouTube channel lookup failed via', typeof c === 'string' ? 'manual proxy' : c.name, e);
         continue;
       }
+      reached = true;
       html = maybeExtractXmlFromJson(html) || html;
       // YouTube emits the RSS <link> and og: <meta> tags inside <body>, so collect those tags from the whole page and parse only them
       const doc = new DOMParser().parseFromString((html.match(/<(?:link|meta)\b[^>]*>/gi) || []).join(''), 'text/html');
@@ -1610,7 +1621,7 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
       if(typeof c !== 'string') recordProxyResult(c.name, true);
       return { url: feedFor(id), title: attr('meta[property="og:title"]', 'content') };
     }
-    return { url: '', title: '', rateLimited, retryAt };
+    return { url: '', title: '', rateLimited, retryAt, unreachable: !reached && !rateLimited, ownProxy: !!(state.settings.corsProxy||'').trim() };
   }
   // Swaps YouTube channel page addresses in freshly added feeds for their RSS feed (id follows the address).
   async function resolveYouTubeFeedsInPlace(feeds){
@@ -1712,20 +1723,9 @@ kbd { font: .85em ui-monospace, Menlo, Consolas, monospace; padding: 0 .35em; bo
           lastErr = e;
           if(e && (e.status === 429 || /HTTP 429/.test(e.message||''))){ got429 = true; retryAfter = Math.max(retryAfter, e.retryAfter||0); }
           if(typeof c !== 'string'){
-            recordProxyResult(c.name, false);
-            const msg = String(e && e.message || e || '');
-            if(/HTTP 429/.test(msg)){ proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS/2); break; }   // [FC3] no cache-busted retry after "too many requests"
-            // If the proxy returns 400, our request format/target is rejected; cooldown this proxy to stop repeats.
-            if(/HTTP 400/.test(msg)){
-              proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS);
-              break; // try next proxy without retrying this one
-            }
-            // Aggressively back off noisy/blocked proxies (other 4xx/5xx/429) to avoid repeated hammering
-            if(/HTTP 4\d\d/.test(msg) && !/HTTP 429/.test(msg)){
-              proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS);
-            } else if(/HTTP 429|HTTP 5\d\d/.test(msg) || /Failed to fetch|TypeError|NetworkError|ERR_/i.test(msg)){
-              proxyTempDisabledUntil.set(c.name, Date.now()+PROXY_DISABLE_MS/2); // shorter initial cooldown
-            }
+            coolDownProxy(c, e);
+            // 400 (request rejected) and 429 (too many requests): a cache-busted retry on this proxy will not help
+            if(/HTTP 4(00|29)/.test(String(e && e.message || ''))) break;
           }
         }
       }
@@ -1968,7 +1968,10 @@ const fmtIn = t => { const m = Math.round((t - Date.now()) / 60000); return m <=
 /** why a YouTube channel lookup failed, with the proxy's wait time when it shared one */
 const ytLookupFailText = r => r && r.rateLimited
   ? `The proxy is limiting requests to YouTube right now. Please try again ${r.retryAt ? fmtIn(r.retryAt) : 'later'}.`
-  : 'Could not find the feed for this YouTube channel. Please try again in a moment.';
+  : r && r.unreachable
+    ? (r.ownProxy ? 'Could not reach YouTube through your CORS proxy. Check it under Settings, Refresh and network.'
+      : 'Could not reach YouTube through the free public proxies (they are often down or want an API key). Setting your own CORS proxy under Settings, Refresh and network is more reliable.')
+    : 'Could not find the feed for this YouTube channel. Please try again in a moment.';
 const fmtSigned = s => (s < 0 ? '−' : '+') + fmtClock(Math.abs(s));
 function fmtAgo(d) {
   const t = typeof d === 'number' ? d : Date.parse(d || ''); if (!t || isNaN(t)) return '';
