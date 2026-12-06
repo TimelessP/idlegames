@@ -5847,7 +5847,7 @@ const INPUT = {
       case 'b': HUD.buildMenu(); break;
       case 'r': if (MODE.k === 'place' && BUILDINGS[MODE.data.type].line) this.toggleShape(); break;
       case 'h': { const hq = SIM.ents.find(b => b.kind === 'b' && b.team === P_TEAM && b.type === 'hq' && !b.dead); if (hq) CAM.focus(hq.x, hq.z); break; }
-      case 'f': { const l = SEL.list(); if (l.length) { const c = SQUADS.centre(l.map(x => x.id)); CAM.focus(c[0], c[1]); } break; }
+      case 'f': HUD.lookAt(); break;
       case 'Tab': this.cycleIdle(); break;
       case ' ': if (!this.spacePanned) this.jumpAlert(); this.spacePanned = false; break;
       case 'm': HUD.toggleMap(); break;
@@ -5921,7 +5921,7 @@ const INPUT = {
       case 12: { const hq = SIM.ents.find(b => b.kind === 'b' && b.team === P_TEAM && b.type === 'hq' && !b.dead); if (hq) CAM.focus(hq.x, hq.z); break; }
       case 13: this.jumpAlert(); break;
       case 14: case 15: this.cycleIdle(); break;
-      case 10: { const l = SEL.list(); if (l.length) { const c = SQUADS.centre(l.map(x => x.id)); CAM.focus(c[0], c[1]); } break; }
+      case 10: HUD.lookAt(); break;
       case 11: CAM.tgt.pitch = .92; break;
     }
   },
@@ -6073,6 +6073,9 @@ const HUD = {
   /* ── the dock ── */
   dock() { this.dirty = true; },
   inspect(e) { this.inspectId = e.id; this.dirty = true; },
+  /* what F / the eye centre on: the selection, else the unit or building being looked at (riders: where their ride is) */
+  lookList() { const l = SEL.list(); if (l.length) return l.map(seenAt); const e = this.inspectId && SIM.get(this.inspectId); return e && !e.dead ? [e] : []; },
+  lookAt() { const l = this.lookList(); if (!l.length) return; let x = 0, z = 0; for (const e of l) { x += e.x; z += e.z; } CAM.focus(x / l.length, z / l.length); AUDIO.fx('click'); },
   buildMenu() {
     const hq = SIM.ents.find(b => b.kind === 'b' && b.team === P_TEAM && b.type === 'hq' && !b.dead && b.bp >= 1);
     if (!hq) { const engs = SIM.ents.filter(u => u.kind === 'u' && u.team === P_TEAM && !u.dead && !u.inside && UNITS[u.type].builder);
@@ -6091,12 +6094,15 @@ const HUD = {
     dock.hidden = !show; $('#hud').dataset.dock = show ? '1' : '0';
     if (!show) { this.squads(); return; }
     const list = sel.length ? sel : [insp], one = list.length === 1 ? list[0] : null;
+    /* off screen: an eye to bring the selection (or the one being looked at) back into view; shown by update() */
+    const look = h('button', { class: 'hb', type: 'button', hidden: true, 'aria-label': 'Show in view', title: 'Show in view (F)', html: icon('eye'), onclick: () => this.lookAt() });
+    this.refs.look = { el: look, list };
     const close = h('button', { class: 'hb', type: 'button', 'aria-label': 'Clear selection', title: 'Clear selection (Esc · B)', html: icon('close'), onclick: () => { this.inspectId = 0; SEL.clear(); this.dirty = true; } });
     if (one) {
       const D = one.kind === 'u' ? UNITS[one.type] : BUILDINGS[one.type];
       const hp = h('div', { class: 'hp-bar' }, h('i')), pl = h('div', { class: 'pills' });
       const sub = h('span', { class: 'sel-sub' });
-      selRow.append(h('div', { class: 'schip plate', html: icon(D.ico) }), h('div', { class: 'sel-id' }, h('span', { class: 'sel-name', text: (one.team === E_TEAM ? 'Enemy ' : one.team === N_TEAM ? 'Neutral ' : '') + D.name }), sub, hp, pl), close);
+      selRow.append(h('div', { class: 'schip plate', html: icon(D.ico) }), h('div', { class: 'sel-id' }, h('span', { class: 'sel-name', text: (one.team === E_TEAM ? 'Enemy ' : one.team === N_TEAM ? 'Neutral ' : '') + D.name }), sub, hp, pl), look, close);
       this.refs.one = { e: one, hp, pl, sub };
     } else {
       const groups = new Map(); for (const e of list) { const k = e.kind + ':' + e.type; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
@@ -6104,7 +6110,7 @@ const HUD = {
       for (const [k, g] of groups) { const D = g[0].kind === 'u' ? UNITS[g[0].type] : BUILDINGS[g[0].type];
         chips.append(h('button', { class: 'schip hb plate', type: 'button', title: `${D.name} — select only these`, html: icon(D.ico) + `<b>${g.length}</b>`, onclick: () => SEL.set(g) })); }
       const hp = h('div', { class: 'hp-bar' }, h('i'));
-      selRow.append(chips, h('div', { class: 'sel-id', style: { flex: '0 0 22%' } }, h('span', { class: 'sel-name', text: `${list.length} selected` }), hp), close);
+      selRow.append(chips, h('div', { class: 'sel-id', style: { flex: '0 0 22%' } }, h('span', { class: 'sel-name', text: `${list.length} selected` }), hp), look, close);
       this.refs.group = { list, hp };
     }
     if (!sel.length) { this.squads(); return; }
@@ -6182,12 +6188,16 @@ const HUD = {
     if (r.one) { const e = r.one.e; if (e.dead || e.gone) { this.dirty = true; return; } const k = e.hp / e.mhp; r.one.hp.firstChild.style.width = (k * 100).toFixed(1) + '%'; r.one.hp.firstChild.style.filter = k < .3 ? 'hue-rotate(-90deg)' : k < .6 ? 'hue-rotate(-50deg)' : '';
       const pl = e.kind === 'u' ? pillsOf(e) : null; const key = pl ? pl[0] + '/' + pl[1] : ''; if (r.one.pl.dataset.k !== key) { r.one.pl.dataset.k = key; r.one.pl.innerHTML = pl ? Array.from({ length: pl[1] }, (_, i) => `<i class="${i < pl[0] ? 'on' : ''}"></i>`).join('') : ''; }
       r.one.sub.textContent = statusText(e); }
+    if (r.look) { const on = this.lookList().some(e => onScreen(e)); if (r.look.el.hidden !== on) r.look.el.hidden = on; }
     if (r.group) { let a = 0, b = 0; for (const e of r.group.list) { if (e.dead) continue; a += e.hp; b += e.mhp; } r.group.hp.firstChild.style.width = (b ? a / b * 100 : 0).toFixed(1) + '%'; }
     for (const c of r.cards) { c.el.classList.toggle('poor', T.funds < c.cost);
       if (c.it.b) { const q = c.it.b.q, n = q.filter(x => (c.it.u && x.u === c.it.u) || (c.it.tech && x.tech === c.it.tech)).length; if (+c.pq.dataset.n !== n) { c.pq.dataset.n = n; c.pq.innerHTML = '<i></i>'.repeat(Math.min(n, 6)); }
         const head = q[0], mine = head && ((c.it.u && head.u === c.it.u) || (c.it.tech && head.tech === c.it.tech)); c.pbar.style.width = mine ? (head.t / head.T * 100).toFixed(1) + '%' : '0%'; c.pbar.style.background = mine && head.blocked ? 'var(--warn)' : ''; } }
   },
 };
+const seenAt = e => (e.inside && SIM.get(e.inside)) || e;
+/* in the 3D view, a little inside the screen edges (a sliver at the border does not count as seen) */
+function onScreen(e) { const m = 24, p = OVL.proj(e.x, e.y + 1, e.z); return !!p && p[0] >= m && p[1] >= m && p[0] <= R.W - m && p[1] <= R.H - m; }
 function statusText(e) {
   if (e.kind === 'b') { if (e.bp < 1) { const n = crewOf(e); return `Under construction · ${Math.floor(e.bp * 100)}% · ${n ? n + (n > 1 ? ' engineers' : ' engineer') + ' at work' : 'waiting for an engineer'}`; } if (e.cap > 0) return `Being captured · ${Math.floor(e.cap * 100)}%`; const D = BUILDINGS[e.type];
     if (e.q.length) { const it = e.q[0]; return `${it.u ? UNITS[it.u].name : TECH[it.tech].name} · ${Math.floor(it.t / it.T * 100)}%${it.blocked ? ' · waiting for a free pad' : ''}${e.q.length > 1 ? ` · +${e.q.length - 1} queued` : ''}`; }
@@ -6494,7 +6504,7 @@ const CTRLPAGE = { open() { const L = UI, keys = (rows) => h('div', { class: 'ke
     L.row('Invert zoom stick', '', L.sRocker('pad.invertY', 'Invert zoom')),
     keys([['Left stick', 'Pan (reticle stays centred)'], ['Right stick', 'Rotate · zoom (hold R3 to tilt)'], ['A', 'Select under reticle (RT held: add)'], ['X', 'Context order at reticle'], ['B', 'Cancel · deselect · back'], ['Y (hold)', 'Command wheel'], ['LB (hold)', 'Squad wheel (X assigns)'], ['RB', 'Select combat units on screen'], ['LT', 'Attack-move to reticle'], ['D-pad', 'HQ · alert · idle units'], ['Start · View', 'Menu · tactical map']]),
     L.grp('Keyboard', 4), L.row('Pan keys', '', L.sLever('keys.layout', [['wasd', 'Arrows + WASD'], ['arrows', 'Arrows only']], 'Pan keys')),
-    keys([['Enter', 'Select or order at the centre reticle (first press shows it)'], ['C', 'Context order at the reticle'], ['Backspace · Delete', 'Deselect'], ['Arrows / WASD', 'Pan'], ['Q · E', 'Rotate'], ['+ · −', 'Zoom'], ['Z', 'Attack-move'], ['X', 'Stop'], ['V', 'Unload / paradrop'], ['B', 'Build (selects HQ)'], ['H', 'Home'], ['F', 'Centre on selection'], ['Tab', 'Next idle unit'], ['Space', 'Last alert'], ['1–9', 'Select squad (twice: centre)'], ['Ctrl+1–9', 'Set squad'], ['Shift+1–9', 'Add to squad'], ['G', 'Squads'], ['M', 'Tactical map'], ['Esc', 'Cancel · deselect · menu']]),
+    keys([['Enter', 'Select or order at the centre reticle (first press shows it)'], ['C', 'Context order at the reticle'], ['Backspace · Delete', 'Deselect'], ['Arrows / WASD', 'Pan'], ['Q · E', 'Rotate'], ['+ · −', 'Zoom'], ['Z', 'Attack-move'], ['X', 'Stop'], ['V', 'Unload / paradrop'], ['B', 'Build (selects HQ)'], ['H', 'Home'], ['F', 'Bring the selection (or the enemy you are looking at) into view · the eye button in the panel does the same when it is off screen'], ['Tab', 'Next idle unit'], ['Space', 'Last alert'], ['1–9', 'Select squad (twice: centre)'], ['Ctrl+1–9', 'Set squad'], ['Shift+1–9', 'Add to squad'], ['G', 'Squads'], ['M', 'Tactical map'], ['Esc', 'Cancel · deselect · menu']]),
   ]); } };
 const UIPAGE = { open() { const L = UI; page('Settings', 'Interface', [L.grp('Readability', 1),
   L.row('Interface scale', 'Buttons, text and bars', L.sFader('ui.scale', { min: .8, max: 1.4, step: .05, fmt: pct, label: 'Interface scale' })),
