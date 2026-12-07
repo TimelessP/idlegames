@@ -180,6 +180,7 @@ svg.i.f{fill:currentColor;stroke:none}
 .sel-id{display:flex;flex-direction:column;min-width:0;flex:1}
 .hp-bar{height:6px;background:#2a3034;box-shadow:inset 0 1px 2px rgba(0,0,0,.7);margin-top:4px;position:relative;overflow:hidden}
 .hp-bar i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#57c75a,#9fe36a)}
+.cmd.occ .ob{position:absolute;left:0;bottom:0;height:3px;background:#7fd35e;pointer-events:none}
 .pills{display:flex;gap:3px;margin-top:4px;flex-wrap:wrap}
 .pills i{width:8px;height:8px;border-radius:50%;background:#30373b;box-shadow:inset 0 1px 1px rgba(0,0,0,.7)}
 .pills i.on{background:var(--amber);box-shadow:0 0 5px var(--amber-glow)}
@@ -3208,7 +3209,7 @@ function mkUnit(type, team, x, z, o = {}) {
 function mkBld(type, team, cx, cz, o = {}) {
   const D = BUILDINGS[type], x = (cx + D.w / 2) * CELL, z = (cz + D.d / 2) * CELL;
   const e = { id: SIM.nid++, kind: 'b', type, team, cx, cz, w: D.w, d: D.d, x, z, y: 0, yaw: o.yaw || 0, hp: o.built ? D.hp : D.hp * .1, mhp: D.hp, r: Math.max(D.w, D.d) * CELL * .5,
-    bp: o.built ? 1 : 0, q: [], rally: null, cap: 0, capTeam: -1, cd: Math.random(), ty: 0, tp: 0, tgt: 0, pads: D.pads ? new Array(D.pads).fill(0) : null, seen: team === P_TEAM, hit: 0, inc: 0, well: o.well || 0, pax: [] };
+    bp: o.built ? 1 : 0, q: [], rally: null, cap: 0, capTeam: -1, cd: Math.random(), ty: 0, tp: 0, tgt: 0, pads: D.pads ? new Array(D.pads).fill(0) : null, seen: team === P_TEAM, hit: 0, inc: 0, well: o.well || 0, pax: [], sq: 0 };
   let sum = 0, cnt = 0; for (let j = 0; j <= D.d; j++) for (let i = 0; i <= D.w; i++) { sum += WORLD.hAt((cx + i) * CELL, (cz + j) * CELL); cnt++; }
   e.y = D.line ? WORLD.hAt(x, z) : sum / cnt;
   occupy(e); SIM.add(e); FSM.start(e, 'bld', 'fsm', o);
@@ -3581,16 +3582,16 @@ function garrisonIn(e, b) {
   if (b.team !== e.team) { b.team = e.team; b.seen = true; b.cap = 0; }
   b.pax.push(e.id); FSM.go(e, 'inside', { t: b.id }); AUDIO.fx('clack', e.x, e.z); HUD.dirty = true;
 }
-/* everyone out, spread round the door side; hurt: the building is coming down round them */
-function evacuate(b, hurt = false) {
-  const ids = b.pax.filter(id => { const p = SIM.get(id); return p && !p.dead; }); b.pax = [];
+/* everyone out (or just those in only), spread round the door side; hurt: the building is coming down round them */
+function evacuate(b, hurt = false, only = null) {
+  const ids = (only || b.pax).filter(id => { const p = SIM.get(id); return p && !p.dead; }); b.pax = only ? b.pax.filter(id => !only.includes(id)) : [];
   const q = exitPoint(b, 'foot'), n = ids.length;
   ids.forEach((id, i) => { const p = SIM.get(id), a = Math.atan2(q[0] - b.x, q[1] - b.z) + (i - (n - 1) / 2) * .55, r = 1 + (i % 2) * 1.3;
     let x = q[0] + Math.sin(a) * r, z = q[1] + Math.cos(a) * r; const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
     if (!passable(cx, cz, 'foot')) { const c = nearestPassable(cx, cz, 'foot', 4); if (c) { x = (c[0] + .5) * CELL + (Math.random() - .5); z = (c[1] + .5) * CELL + (Math.random() - .5); } else { x = q[0]; z = q[1]; } }
     FSM.send(p, 'eject', { x, z, yaw: a });
     if (hurt) p.hp = Math.max(1, p.hp - p.mhp * (.25 + Math.random() * .2)); });
-  if (BUILDINGS[b.type].civ && !b.dead) { b.team = N_TEAM; SEL.drop(b); }
+  if (BUILDINGS[b.type].civ && !b.dead && !b.pax.length) { b.team = N_TEAM; b.sq = 0; SEL.drop(b); }
   if (n) AUDIO.fx('clack', b.x, b.z); HUD.dirty = true;
 }
 function canDo(e, k, t) {
@@ -3859,16 +3860,17 @@ function stormOut(e, b) {
 function raiders(h, b) { return h.pax.map(id => SIM.get(id)).filter(p => p && !p.dead && isInf(p) && (b ? canDo(p, 'capture', b) : UNITS[p.type].capture === 'any')); }
 const canRaid = (h, b) => !!UNITS[h.type].lift && !!b && b.kind === 'b' && !b.dead && b.team !== h.team && !BUILDINGS[b.type].line && raiders(h, b).length > 0;
 
-function ejectAll(e) {
-  const n = e.pax.length; if (!n) return;
-  let vi = 0, ii = 0; const nv = e.pax.filter(id => { const p = SIM.get(id); return p && !isInf(p); }).length;
-  e.pax.forEach(id => { const p = SIM.get(id); if (!p || p.dead) return; const big = !isInf(p), mv = UNITS[p.type].move;
+/* everyone out of a vehicle (or just those in only), behind the ramp */
+function ejectAll(e, only = null) {
+  const ids = only || e.pax, n = ids.length; if (!n) return;
+  let vi = 0, ii = 0; const nv = ids.filter(id => { const p = SIM.get(id); return p && !isInf(p); }).length;
+  ids.forEach(id => { const p = SIM.get(id); if (!p || p.dead) return; const big = !isInf(p), mv = UNITS[p.type].move;
     /* vehicles fan out behind the ramp first, infantry fill in around them */
     const a = big ? e.yaw + Math.PI + (vi++ - (nv - 1) / 2) * .95 : e.yaw + Math.PI + (ii - (n - nv - 1) / 2) * .5, r = big ? e.r + p.r + 2.4 : e.r + 1.5 + (ii++ % 2) + (nv ? 3 : 0);
     let x = e.x + Math.sin(a) * r, z = e.z + Math.cos(a) * r; const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
     if (!passable(cx, cz, mv)) { const c = nearestPassable(cx, cz, mv, 5); if (c) { x = (c[0] + .5) * CELL; z = (c[1] + .5) * CELL; } }
     FSM.send(p, 'eject', { x, z, yaw: a }); });
-  e.pax = []; AUDIO.fx('clack', e.x, e.z);
+  e.pax = only ? e.pax.filter(id => !only.includes(id)) : []; AUDIO.fx('clack', e.x, e.z);
 }
 function nearestOwn(e, type) { let best = null, bd = 1e18; for (const b of SIM.ents) if (b.kind === 'b' && b.team === e.team && b.type === type && b.bp >= 1 && !b.dead) { const d = d2(e.x, e.z, b.x, b.z); if (d < bd) { bd = d; best = b; } } return best; }
 function nearestOre(e) { let best = null, bd = 1e18; for (const f of SIM.ents) if (f.kind === 'r' && f.type === 'ore' && f.amt > 50 && SIM.inRegionW(f.x, f.z)) { const d = d2(e.x, e.z, f.x, f.z); if (d < bd) { bd = d; best = f; } } return best; }
@@ -3933,7 +3935,7 @@ function radioCall(e, kind, at) {
 }
 function captureBld(b, team, by) {
   if (b.pax && b.pax.length) evacuate(b);                                          // (a manned bunker cannot be taken; belt and braces)
-  const old = b.team; b.team = team; b.cap = 0; b.capTeam = -1; b.q = []; b.seen = true;
+  const old = b.team; b.team = team; b.cap = 0; b.capTeam = -1; b.q = []; b.seen = true; b.sq = 0;
   const D = BUILDINGS[b.type]; if (D.bounty && !b.bountyPaid) { b.bountyPaid = true; earn(team, D.bounty, 'bounty'); }
   SIM.emit('captured', { e: b, team, old }); if (by) FSM.go(by, 'idle');
   if (team === P_TEAM) { HUD.toast(`${D.name} captured.`, 'good'); AUDIO.fx('goal', b.x, b.z); } else if (old === P_TEAM) { HUD.toast(`${D.name} lost to the enemy.`, 'bad'); AUDIO.fx('alarm', b.x, b.z); }
@@ -4414,7 +4416,7 @@ FSM.define('bld', {
       },
       tick(e, dt) {
         const D = BUILDINGS[e.type];
-        if (D.civ && e.team !== N_TEAM && !e.pax.some(id => { const p = SIM.get(id); return p && !p.dead && p.inside === e.id; })) { e.pax = []; e.team = N_TEAM; SEL.drop(e); HUD.dirty = true; }
+        if (D.civ && e.team !== N_TEAM && !e.pax.some(id => { const p = SIM.get(id); return p && !p.dead && p.inside === e.id; })) { e.pax = []; e.team = N_TEAM; e.sq = 0; SEL.drop(e); HUD.dirty = true; }
         if (SIM.dormant(e)) return;
         if (e.q.length) tickQueue(e, dt);
         if (D.weapon) { e.react = (e.react || 0) - dt; const tac = tacOf(e);
@@ -5402,7 +5404,8 @@ const OVL = {
       const p = this.proj(e.x, e.y + top, e.z); if (!p || p[0] < -40 || p[1] < -40 || p[0] > this.w + 40 || p[1] > this.h + 40) continue;
       const W = Math.round((e.kind === 'b' ? 46 : isInf(e) ? 20 : 30) * zoomK * sc), x = Math.round(p[0] - W / 2), y = Math.round(p[1]);
       let yy = y;
-      if (hpOn) { bar(g, x, y, W, 5 * sc, e.hp / e.mhp, e.team === P_TEAM ? null : TEAM_UI[1]); yy += 7 * sc; }
+      if (hpOn) { bar(g, x, y, W, 5 * sc, e.hp / e.mhp, e.team === P_TEAM ? null : TEAM_UI[1]); yy += 7 * sc;
+        if (e.sq && e.team === P_TEAM) { g.font = `700 ${Math.round(11 * sc)}px Archivo, sans-serif`; g.fillStyle = '#0b0d0e'; g.fillRect(x - 13 * sc, y - 3 * sc, 11 * sc, 11 * sc); g.fillStyle = '#ffcf5a'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(e.sq), x - 7.5 * sc, y + 2.6 * sc); } }
       if (e.kind === 'b') {
         if (e.bp < 1) { bar(g, x, yy, W, 3 * sc, e.bp, '#ffcf5a'); yy += 5 * sc; }
         if (e.cap > 0) { bar(g, x, yy, W, 3 * sc, e.cap, e.capTeam === P_TEAM ? '#4fb0ff' : '#ff5a3c'); yy += 5 * sc; }
@@ -5411,7 +5414,6 @@ const OVL = {
         if (e.team === P_TEAM || e.sel) { const pl = pillsOf(e); if (pl) pills(g, x, yy, W, pl[0], pl[1], pl[2], sc); }
       } else {
         const pl = pillsOf(e); if (pl) pills(g, x, yy, W, pl[0], pl[1], pl[2], sc);
-        if (e.sq && e.team === P_TEAM) { g.font = `700 ${Math.round(11 * sc)}px Archivo, sans-serif`; g.fillStyle = '#0b0d0e'; g.fillRect(x - 13 * sc, y - 3 * sc, 11 * sc, 11 * sc); g.fillStyle = '#ffcf5a'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(e.sq), x - 7.5 * sc, y + 2.6 * sc); }
       }
     }
     const pd = MODE.k === 'place' && MODE.data; if (pd && pd.run) this.drawRun(g, pd, sc);
@@ -5575,20 +5577,24 @@ const SEL = {
   drop(e) { if (this.ids.delete(e.id)) { e.sel = false; this.stamp++; HUD.dirty = true; } },
   clear() { HUD.inspectId = 0; this.set([]); },                     // also lets go of an enemy / neutral being looked at
 };
-/* squads: create · select · update (replace / add / remove) · delete */
+/* squads: create · select · update (replace / add / remove) · delete — units and buildings alike (a factory and its guard,
+   every refinery); anything you own and can select can be in one squad at a time */
 const SQUADS = {
   list: {},          // n → { ids: [], name }
+  /* "4 units, 1 building" */
+  tally(ids) { let u = 0, b = 0; for (const id of ids) { const e = SIM.get(id); if (e && e.kind === 'b') b++; else u++; }
+    return [u && `${u} unit${u === 1 ? '' : 's'}`, b && `${b} building${b === 1 ? '' : 's'}`].filter(Boolean).join(', '); },
   ids(n) { const s = this.list[n]; if (!s) return []; s.ids = s.ids.filter(id => { const e = SIM.get(id); return e && !e.dead && e.team === P_TEAM; }); return s.ids; },
   firstFree() { for (let n = 1; n <= 9; n++) if (!this.list[n] || !this.ids(n).length) return n; return 0; },
   assign(n, add = false) {
-    const sel = SEL.units(); if (!sel.length) { HUD.toast('Select units first, then make them a squad.', 'warn'); return; }
+    const sel = SEL.list(); if (!sel.length) { HUD.toast('Select units or buildings first, then make them a squad.', 'warn'); return; }
     if (!add) for (const id of this.ids(n)) { const e = SIM.get(id); if (e && e.sq === n) e.sq = 0; }
     const s = this.list[n] || (this.list[n] = { ids: [], name: '' });
     for (const e of sel) { if (e.sq && e.sq !== n && this.list[e.sq]) this.list[e.sq].ids = this.list[e.sq].ids.filter(i => i !== e.id); e.sq = n; if (!s.ids.includes(e.id)) s.ids.push(e.id); }
     if (!add) s.ids = sel.map(e => e.id);
-    HUD.squads(); HUD.toast(`Squad ${n}${s.name ? ' · ' + s.name : ''}: ${s.ids.length} unit${s.ids.length === 1 ? '' : 's'}.`, 'info'); AUDIO.fx('clack');
+    HUD.squads(); HUD.toast(`Squad ${n}${s.name ? ' · ' + s.name : ''}: ${this.tally(s.ids)}.`, 'info'); AUDIO.fx('clack');
   },
-  removeSel(n) { const s = this.list[n]; if (!s) return; const sel = new Set(SEL.units().map(e => e.id)); s.ids = s.ids.filter(id => { if (sel.has(id)) { const e = SIM.get(id); if (e) e.sq = 0; return false; } return true; }); HUD.squads(); },
+  removeSel(n) { const s = this.list[n]; if (!s) return; const sel = new Set(SEL.list().map(e => e.id)); s.ids = s.ids.filter(id => { if (sel.has(id)) { const e = SIM.get(id); if (e) e.sq = 0; return false; } return true; }); HUD.squads(); },
   disband(n) { for (const id of this.ids(n)) { const e = SIM.get(id); if (e) e.sq = 0; } delete this.list[n]; HUD.squads(); AUDIO.fx('clack'); },
   rename(n, name) { if (this.list[n]) { this.list[n].name = String(name).slice(0, 18); HUD.squads(); } },
   select(n, add = false) {
@@ -5706,6 +5712,12 @@ const CMD = {
   unloadHere() { for (const u of SEL.units()) if (canUnload(u)) sendOrder(u, { k: 'unload' }); },
   /* everyone out, right where the transport is (ground vehicles, landed helicopters, parked planes); no driving anywhere */
   disembark() { let n = 0; for (const u of SEL.list()) if (canDisembark(u)) { n++; if (u.kind === 'b') evacuate(u); else if (isAir(u)) ejectAll(u); else sendOrder(u, { k: 'unload' }); } if (n) AUDIO.fx('order'); else AUDIO.fx('deny'); },
+  /* one occupant out of a building or vehicle, there and then (a vehicle does not stop for it; an aircraft must be down) */
+  exitOne(c, id) {
+    if (!c || c.dead || !c.pax.includes(id) || !canDisembark(c)) { AUDIO.fx('deny'); return; }
+    if (c.kind === 'b') evacuate(c, false, [id]); else ejectAll(c, [id]);
+    AUDIO.fx('order'); HUD.dirty = true;
+  },
   rtb() { for (const u of SEL.units()) if (isAir(u)) sendOrder(u, { k: 'rtb' }); AUDIO.fx('order'); },
   /* fighters: fly to a point and hold station over it, taking on ground targets or aircraft that come near */
   guard(units, x, z, layer) { const g = units.filter(u => UNITS[u.type].guard); if (!g.length) return; for (const u of g) sendOrder(u, { k: 'guard', x, z, layer }); AUDIO.fx('order'); this.ping(x, z, layer === 'air' ? 3 : 1); },
@@ -6058,7 +6070,7 @@ const INPUT = {
     if (LAYERS.depth()) return;
     this.useMouse(); if (this.kbAim && !FSM.is(this, 'pad', 'mod')) $('#reticle').hidden = false;
     const sel = SEL.units(), wasd = SETTINGS.keys.layout === 'wasd';
-    if (/^[1-9]$/.test(k)) { const n = +k; if (e.ctrlKey || e.metaKey) SQUADS.assign(n); else if (e.shiftKey && sel.length) SQUADS.assign(n, true); else SQUADS.select(n, e.shiftKey); return; }
+    if (/^[1-9]$/.test(k)) { const n = +k; if (e.ctrlKey || e.metaKey) SQUADS.assign(n); else if (e.shiftKey && SEL.list().length) SQUADS.assign(n, true); else SQUADS.select(n, e.shiftKey); return; }
     switch (k) {
       case 'z': if (sel.length) MODE.set('amove'); break;
       case 'x': CMD.stop(); break;
@@ -6165,7 +6177,7 @@ const WHEEL = {
     this.slots = kind === 'squads' ? this.squadSlots() : this.ctxSlots(g, px, py); if (!this.slots.length) return;
     const ring = $('#wheelRing'); ring.replaceChildren(); const n = this.slots.length;
     this.slots.forEach((s, i) => { const a = -Math.PI / 2 + i / n * TAU, rr = 38; const b = h('button', { class: 'slot plate', type: 'button', disabled: s.off || null, style: { left: (50 + Math.cos(a) * rr) + '%', top: (50 + Math.sin(a) * rr) + '%' }, html: icon(s.ico) + `<span>${esc(s.lb)}</span>`, onclick: ev => { ev.stopPropagation(); this.hot = i; this.commit(); } }); s.el = b; ring.append(b); });
-    ring.append(h('div', { class: 'mid', text: kind === 'squads' ? 'Squads · X sets' : MODE.k === 'place' ? 'Placing' : SEL.units().length ? `${SEL.units().length} selected` : 'Orders' }));
+    ring.append(h('div', { class: 'mid', text: kind === 'squads' ? 'Squads · X sets' : MODE.k === 'place' ? 'Placing' : SEL.list().length ? `${SEL.list().length} selected` : 'Orders' }));
     const w = $('#wheel'); w.hidden = false; w.style.pointerEvents = 'auto'; this.open = true; w.onclick = e => { if (e.target === w) this.close(); };
     if (SETTINGS.touch.haptics && navigator.vibrate) navigator.vibrate(10);
   },
@@ -6200,6 +6212,7 @@ const WHEEL = {
       S.push({ lb: 'Make squad', ico: 'squads', fn: () => { const n = SQUADS.firstFree(); if (n) SQUADS.assign(n); } });
     } else {
       if (SEL.list().some(canDisembark)) S.push({ lb: 'Evacuate', ico: 'evacuate', fn: () => CMD.disembark() });
+      if (SEL.list().length) S.push({ lb: 'Make squad', ico: 'squads', fn: () => { const n = SQUADS.firstFree(); if (n) SQUADS.assign(n); } });
       S.push({ lb: 'All on screen', ico: 'all', fn: () => INPUT.selectOnScreen() });
       S.push({ lb: 'Build', ico: 'build', fn: () => HUD.buildMenu() });
       S.push({ lb: 'Idle unit', ico: 'idle', fn: () => INPUT.cycleIdle() });
@@ -6209,7 +6222,7 @@ const WHEEL = {
     }
     return S;
   },
-  squadSlots() { const S = []; for (let n = 1; n <= 8; n++) { const c = SQUADS.ids(n).length, s = SQUADS.list[n]; S.push({ lb: `${n}${s && s.name ? ' ' + s.name : ''}${c ? ' · ' + c : ''}`, ico: 'squads', n, fn: () => c ? SQUADS.select(n) : SQUADS.assign(n), off: !c && !SEL.units().length }); } return S; },
+  squadSlots() { const S = []; for (let n = 1; n <= 8; n++) { const c = SQUADS.ids(n).length, s = SQUADS.list[n]; S.push({ lb: `${n}${s && s.name ? ' ' + s.name : ''}${c ? ' · ' + c : ''}`, ico: 'squads', n, fn: () => c ? SQUADS.select(n) : SQUADS.assign(n), off: !c && !SEL.list().length }); } return S; },
   stick(x, y) { if (Math.hypot(x, y) < .45) return; const n = this.slots.length; let a = Math.atan2(y, x) + Math.PI / 2; if (a < 0) a += TAU; const i = Math.round(a / TAU * n) % n; this.setHot(i); },
   pick(px, py) { const r = $('#wheelRing').getBoundingClientRect(), x = px - (r.left + r.width / 2), y = py - (r.top + r.height / 2); if (Math.hypot(x, y) < r.width * .18) { this.close(); return; } this.stick(x / r.width * 4, y / r.width * 4); },
   setHot(i) { if (this.hot === i) return; this.hot = i; this.slots.forEach((s, j) => s.el.classList.toggle('hot', j === i)); AUDIO.fx('click'); },
@@ -6284,11 +6297,11 @@ const HUD = {
   squads() {
     const nav = $('#squads'); nav.replaceChildren(); let any = false;
     for (let n = 1; n <= 9; n++) { const ids = SQUADS.ids(n); if (!ids.length) continue; any = true; const s = SQUADS.list[n];
-      const b = h('button', { class: 'sq hb plate' + (ids.length && ids.every(id => SEL.ids.has(id)) ? ' active' : ''), type: 'button', title: `Squad ${n}${s.name ? ' · ' + s.name : ''} — tap to select, twice to centre, hold or right-click to edit`, 'aria-label': `Squad ${n}, ${ids.length} units` },
+      const b = h('button', { class: 'sq hb plate' + (ids.length && ids.every(id => SEL.ids.has(id)) ? ' active' : ''), type: 'button', title: `Squad ${n}${s.name ? ' · ' + s.name : ''} — tap to select, twice to centre, hold or right-click to edit`, 'aria-label': `Squad ${n}, ${SQUADS.tally(ids)}` },
         h('span', { class: 'n', text: n }), h('span', { class: 'c', text: ids.length }));
       b.addEventListener('click', () => SQUADS.select(n)); b.addEventListener('contextmenu', e => { e.preventDefault(); SQUADSHEET.edit(n); });
       longPress(b, () => SQUADSHEET.edit(n)); nav.append(b); }
-    if (SEL.units().length) { any = true; const add = h('button', { class: 'sq hb plate add', type: 'button', title: 'Make a squad from the selection (Ctrl + number)', 'aria-label': 'New squad from selection', html: icon('plus') }); add.addEventListener('click', () => { const n = SQUADS.firstFree(); if (n) SQUADS.assign(n); else HUD.toast('All nine squads are in use. Disband one first.', 'warn'); }); nav.append(add); }
+    if (SEL.list().length) { any = true; const add = h('button', { class: 'sq hb plate add', type: 'button', title: 'Make a squad from the selection (Ctrl + number)', 'aria-label': 'New squad from selection', html: icon('plus') }); add.addEventListener('click', () => { const n = SQUADS.firstFree(); if (n) SQUADS.assign(n); else HUD.toast('All nine squads are in use. Disband one first.', 'warn'); }); nav.append(add); }
     nav.hidden = !any;
   },
   /* ── the dock ── */
@@ -6309,6 +6322,9 @@ const HUD = {
   },
   rebuild() {
     const dock = $('#dock'), selRow = $('#selRow'), cmdRow = $('#cmdRow'), prodRow = $('#prodRow'), sel = SEL.list();
+    /* same selection, redrawn because something changed under it: keep the rows where they were scrolled and the focused button focused */
+    const same = this.drawnStamp === SEL.stamp, keep = same ? [cmdRow.scrollLeft, prodRow.scrollLeft] : null;
+    const foc = same && dock.contains(document.activeElement) ? document.activeElement.title : null; this.drawnStamp = SEL.stamp;
     selRow.replaceChildren(); cmdRow.replaceChildren(); prodRow.replaceChildren(); this.refs = { hp: [], pills: [], cards: [] };
     let insp = this.inspectId ? SIM.get(this.inspectId) : null; if (sel.length) { insp = null; this.inspectId = 0; }
     const show = sel.length || (insp && !insp.dead);
@@ -6379,8 +6395,26 @@ const HUD = {
             this.sellArm = { id: b.id, until: performance.now() + 3000 }; AUDIO.fx('click'); this.dirty = true; setTimeout(() => { this.dirty = true; }, 3100); }, armed); }
       }
     }
+    /* one button per occupant of every selected building or vehicle: press it and that one gets out */
+    const occ = sel.filter(c => c.pax && c.pax.length); let nOcc = 0;
+    for (const c of occ) { const CD = c.kind === 'u' ? UNITS[c.type] : BUILDINGS[c.type], can = canDisembark(c);
+      for (const id of c.pax) { const p = SIM.get(id); if (!p || p.dead || ++nOcc > 16) continue; const PD = UNITS[p.type], k = Math.round(p.hp / p.mhp * 100);
+        cmdRow.append(h('button', { class: 'cmd hb plate occ', type: 'button', disabled: !can || null,
+          title: `${PD.name} (${k}% health): get out of the ${CD.name}${can ? '' : ' — land first'}`, 'aria-label': `${PD.name}, ${k} percent health, get out of the ${CD.name}`,
+          html: icon(PD.ico) + `<span class="lab">${esc(PD.name)}</span><span class="ob" style="width:${k}%"></span>`, onclick: () => CMD.exitOne(c, id) })); } }
+    this.refs.sig = this.sig(sel);
+    if (keep) { cmdRow.scrollLeft = keep[0]; prodRow.scrollLeft = keep[1]; }
+    if (foc) { const b = [...dock.querySelectorAll('button')].find(b => b.title === foc); if (b) b.focus({ preventScroll: true }); }
     this.squads();
     requestAnimationFrame(() => { const c = $('#dock'); c.classList.toggle('compact', cmdRow.scrollWidth > cmdRow.clientWidth + 2); });
+  },
+  /* everything the dock's buttons and cards were drawn from; when any of it changes (a building finished, lost, sold or
+     captured unlocks or locks cards; research done; a site under the selection completes; someone boards, gets out
+     or their aircraft lands) the dock is rebuilt, whatever caused it */
+  sig(sel) {
+    const T = SIM.teams[P_TEAM], have = new Set(); for (const e of SIM.ents) if (e.kind === 'b' && e.team === P_TEAM && e.bp >= 1 && !e.dead) have.add(e.type);
+    return [...have].sort().join() + '/' + Object.keys(T.tech).filter(k => T.tech[k]).sort().join() + '/'
+      + sel.map(c => (c.kind === 'b' && c.bp < 1 ? 's' : '') + (c.pax && c.pax.length ? c.pax.join(',') + (canDisembark(c) ? '+' : '-') : '')).join('|');
   },
   card(row, it) {
     const T = SIM.teams[P_TEAM]; let D, cost, ico, name, locked = '', fn, rm = null;
@@ -6410,6 +6444,7 @@ const HUD = {
     if (r.one) { const e = r.one.e; if (e.dead || e.gone) { this.dirty = true; return; } const k = e.hp / e.mhp; r.one.hp.firstChild.style.width = (k * 100).toFixed(1) + '%'; r.one.hp.firstChild.style.filter = k < .3 ? 'hue-rotate(-90deg)' : k < .6 ? 'hue-rotate(-50deg)' : '';
       const pl = pillsOf(e); const key = pl ? pl[0] + '/' + pl[1] : ''; if (r.one.pl.dataset.k !== key) { r.one.pl.dataset.k = key; r.one.pl.innerHTML = pl ? Array.from({ length: pl[1] }, (_, i) => `<i class="${i < pl[0] ? 'on' : ''}"></i>`).join('') : ''; }
       r.one.sub.textContent = statusText(e); }
+    if (r.sig != null && this.sig(SEL.list()) !== r.sig) { this.dirty = true; return; }
     if (r.look) { const on = this.lookList().some(e => onScreen(e)); if (r.look.el.hidden !== on) r.look.el.hidden = on; }
     if (r.group) { let a = 0, b = 0; for (const e of r.group.list) { if (e.dead) continue; a += e.hp; b += e.mhp; } r.group.hp.firstChild.style.width = (b ? a / b * 100 : 0).toFixed(1) + '%'; }
     for (const c of r.cards) { c.el.classList.toggle('poor', T.funds < c.cost);
@@ -6620,16 +6655,16 @@ const SQUADSHEET = {
   open(focusN = 0) {
     const body = h('div');
     const draw = () => {
-      body.replaceChildren(); const nSel = SEL.units().length;
-      body.append(h('p', { class: 'ptext', text: nSel ? `${nSel} unit${nSel === 1 ? '' : 's'} selected. Make them a squad, or add them to one below.` : 'Select units on the table to build squads. Keys: Ctrl+1–9 sets, Shift+1–9 adds, 1–9 selects (twice to centre). Gamepad: hold LB.' }));
+      body.replaceChildren(); const nSel = SEL.list().length;
+      body.append(h('p', { class: 'ptext', text: nSel ? `${SQUADS.tally(SEL.list().map(e => e.id))} selected. Make them a squad, or add them to one below.` : 'Select units or buildings on the table to build squads; a building in a squad is selected with it (a factory and its guard, say). Shift-click adds to the selection. Keys: Ctrl+1–9 sets, Shift+1–9 adds, 1–9 selects (twice to centre). Gamepad: hold LB.' }));
       body.append(h('div', { class: 'btnrow' }, h('button', { class: 'pbtn primary', type: 'button', disabled: !nSel || null, text: 'New squad from selection', onclick: () => { const n = SQUADS.firstFree(); if (n) { SQUADS.assign(n); draw(); } else HUD.toast('All nine squads are in use.', 'warn'); } })));
       let any = false;
       for (let n = 1; n <= 9; n++) {
         const ids = SQUADS.ids(n); if (!ids.length) continue; any = true; const s = SQUADS.list[n];
-        const types = {}; for (const id of ids) { const e = SIM.get(id); types[e.type] = (types[e.type] || 0) + 1; }
+        const types = new Map(); for (const id of ids) { const e = SIM.get(id), D = e.kind === 'u' ? UNITS[e.type] : BUILDINGS[e.type]; types.set(D, (types.get(D) || 0) + 1); }
         const name = h('input', { type: 'text', value: s.name || '', placeholder: `Squad ${n}`, maxlength: 18, 'aria-label': `Name for squad ${n}` }); name.addEventListener('change', () => SQUADS.rename(n, name.value));
         body.append(UI.grp(s.name || `Squad ${n}`, n), h('div', { class: 'field' }, name),
-          h('div', { class: 'ptext', html: Object.entries(types).map(([t, c]) => `${icon(UNITS[t].ico)} ${c}× ${esc(UNITS[t].name)}`).join(' &nbsp; ') }),
+          h('div', { class: 'ptext', html: [...types].map(([D, c]) => `${icon(D.ico)} ${c}× ${esc(D.name)}`).join(' &nbsp; ') }),
           h('div', { class: 'btnrow' },
             h('button', { class: 'pbtn', type: 'button', text: 'Select', onclick: () => { SQUADS.select(n); LAYERS.closeAll(); } }),
             h('button', { class: 'pbtn', type: 'button', disabled: !nSel || null, text: 'Replace with selection', onclick: () => { SQUADS.assign(n); draw(); } }),
