@@ -778,6 +778,9 @@ const VERSION = '3.0.0';
 const KEY_SETTINGS = 'idlegames-sandfront3-settings';
 const KEY_SAVE = 'idlegames-sandfront3-save';
 const KEY_PROFILE = 'idlegames-sandfront3-profile';
+/* save-game version: a whole number, raised whenever the save shape changes.  A save of any other version is not
+   loaded (no migrations): the player is told and starts a new operation.  1 was every save before this numbering. */
+const SAVE_VERSION = 2;
 const CELL = 4;                       // metres per navigation cell
 const HSTEP = 2;                      // metres per heightfield sample (2 per cell)
 
@@ -937,6 +940,11 @@ const TACTICS = {
   hard:   { acquire: 1.1, react: .3,  acc: .84, pick: 'smart',   retreat: .25, kite: true,  lead: true,  spread: false },
   skynet: { acquire: 1.2, react: .12, acc: .94, pick: 'smart',   retreat: .3,  kite: true,  lead: true,  spread: true },
 };
+/* the Difficulty settings page edits copies of these two tables, per level (SETTINGS.levels); applyLevels()
+   writes them back.  A level is how a general thinks (GENERAL: the computer's only) and how units fight on
+   their own (TACTICS: either side's, as chosen for the operation) — never what a side starts with or is allowed. */
+DEFAULT_SETTINGS.levels = { general: structuredClone(GENERAL), tactics: structuredClone(TACTICS) };
+function applyLevels() { for (const l of AI_LEVELS) { Object.assign(GENERAL[l], SETTINGS.levels.general[l]); Object.assign(TACTICS[l], SETTINGS.levels.tactics[l]); } }
 
 /* ── ANIM: every timed sequence's pacing, in seconds (TL steps read these) ── */
 const ANIM = {
@@ -976,8 +984,10 @@ function saveProfile() { KV.set(KEY_PROFILE, PROFILE); }
 
 const SAVE = {
   last: 0, every: 6, failedAt: -1e9,
-  has() { try { return !!localStorage.getItem(KEY_SAVE); } catch { return false; } },
-  read() { const s = KV.get(KEY_SAVE); return s && s.format === 'sandfront3-save' ? s : null; },
+  ok: s => !!s && s.format === 'sandfront3-save' && s.v === SAVE_VERSION,
+  read() { const s = KV.get(KEY_SAVE); return this.ok(s) ? s : null; },
+  /* a save is stored but from another version: it will not be loaded */
+  stale() { const s = KV.get(KEY_SAVE); return !!s && !this.ok(s); },
   write(force = false) {
     if (!GAME.world || GAME.over) return;
     const t = nowS(); if (!force && t - this.last < this.every) return; this.last = t;
@@ -1002,8 +1012,9 @@ function importData(file, done) {
     if (!pack || pack.format !== 'sandfront3') { HUD.toast('That file is not a Sandfront III export.', 'bad'); return; }
     if (pack.settings) { Object.assign(SETTINGS, deepMerge(DEFAULT_SETTINGS, pack.settings)); KV.set(KEY_SETTINGS, SETTINGS); }
     if (pack.profile) { Object.assign(PROFILE, deepMerge(PROFILE, pack.profile)); saveProfile(); }
-    if (pack.save && pack.save.format === 'sandfront3-save') KV.set(KEY_SAVE, JSON.stringify(pack.save));
-    HUD.toast('Import complete.', 'good'); applySettings(); if (done) done(!!pack.save);
+    const okSave = SAVE.ok(pack.save); if (okSave) KV.set(KEY_SAVE, JSON.stringify(pack.save));
+    HUD.toast(pack.save && !okSave ? 'Imported settings and record. The operation in that file is from an older version and cannot be continued.' : 'Import complete.', pack.save && !okSave ? 'warn' : 'good');
+    applySettings(); if (done) done(okSave);
   };
   rd.readAsText(file);
 }
@@ -2713,6 +2724,11 @@ function planRegions(op) {
     if (r.x0 === p.x0 && r.x1 === p.x1 && r.z0 === p.z0 && r.z1 === p.z1) break;
     out.push(r);
   }
+  /* growth stops at the map edge, so a stage could add only a sliver.  A thin middle stage folds into the next one, and the
+     final stage takes in earlier ones until it adds real ground: room for the enemy's main base and the land around it. */
+  const depth = (a, b) => Math.max(a.x0 - b.x0, b.x1 - a.x1, a.z0 - b.z0, b.z1 - a.z1);
+  for (let i = 1; i < out.length - 1;) if (depth(out[i - 1], out[i]) < Math.max(12, st * .6)) out.splice(i, 1); else i++;
+  while (out.length > 2 && depth(out[out.length - 2], out[out.length - 1]) < Math.max(32, st)) out.splice(out.length - 2, 1);
   out.edges = E;
   return out;
 }
@@ -2783,7 +2799,9 @@ function placeSites(op, R) {
     if (s > 0) {
       const far = s === last;
       const tgt = far ? [c0[0] + gx * size, c0[1] + gz * size] : null;
-      const p = place({ r: 5, margin: 9, minD: 18, score: tgt ? (cx, cz) => -Math.hypot(cx - tgt[0], cz - tgt[1]) * .25 : null, tries: 120 });
+      const score = tgt ? (cx, cz) => -Math.hypot(cx - tgt[0], cz - tgt[1]) * .25 : null;
+      let p = place({ r: 5, margin: 9, minD: 18, score, tries: 120 });
+      if (!p && far) p = place({ r: 4, margin: 6, minD: 10, score, tries: 300 });   // the main base must find a home
       if (p) { S.enemy.push({ cx: p[0], cz: p[1], stage: s, kind: far ? 'main' : 'outpost' }); flatten(p[0], p[1], 8, 5, W.water + 2); reserve(p[0], p[1], 9); avoid.push([p[0], p[1], 18]); }
     }
   }
@@ -3625,7 +3643,6 @@ FSM.define('unit', {
       tick(e, dt, t) {
         steer(e, dt); const D = UNITS[e.type];
         e.react -= dt; if (e.react > 0) return; const tac = tacOf(e); e.react = tac.react * (.7 + Math.random() * .6);
-        if (D.harvester && t > 1.5 && e.team !== P_TEAM) { FSM.go(e, 'harvest'); return; }
         if (D.harvester && t > 1.5 && e.auto) { FSM.go(e, 'harvest'); return; }
         if (D.heal) healAura(e, tac.react);
         /* support units look for work nearby: engineers patch buildings, repair trucks drive to damaged vehicles */
@@ -3635,7 +3652,8 @@ FSM.define('unit', {
           if (D.heal) { let best = null, bd = 40 * 40; SIM.near(e.x, e.z, 40, o => { if (o !== e && o.team === e.team && !o.dead && !o.inside && healable(e, o) && o.hp < o.mhp * .9) { const d = d2(e.x, e.z, o.x, o.z); if (d > (D.healR * .8) ** 2 && d < bd) { bd = d; best = o; } } });
             if (best) { sendOrder(e, { k: 'move', x: lerp(e.x, best.x, .8), z: lerp(e.z, best.z, .8), auto: true }); return; } }
         }
-        if (D.weapon) { const tg = acquire(e, weaponOf(e).range * tac.acquire + 4); if (tg) { e.tgt = tg.id; e.autoT = true; FSM.go(e, 'engage', { auto: true }); return; } }
+        /* a sniper (camo) only takes shots it already has: it never walks out of its hide after a target */
+        if (D.weapon) { const tg = acquire(e, D.camo ? weaponOf(e).range : weaponOf(e).range * tac.acquire + 4); if (tg) { e.tgt = tg.id; e.autoT = true; FSM.go(e, 'engage', { auto: true }); return; } }
         /* badly hurt units fall back home (a tactics level, yours or theirs, as set for the operation) */
         if (tac.retreat && e.hp < e.mhp * tac.retreat && !e.retreated) { e.retreated = true; const hq = SIM.ents.find(b => b.kind === 'b' && b.team === e.team && b.type === 'hq' && !b.dead); if (hq) sendOrder(e, { k: 'move', x: hq.x + 10, z: hq.z + 10 }); }
       },
@@ -3646,7 +3664,7 @@ FSM.define('unit', {
         const o = e.order, arrived = steer(e, dt, o && o.k === 'amove' ? 2.5 : 1.4);
         if (arrived && !e.pathPending) { if (e.order && e.order.then) { sendOrder(e, e.order.then); return; } e.order = null; FSM.go(e, 'idle'); return; }
         if (e.stuck > 2.5) { e.stuck = 0; if (++e.repath > 3) { FSM.go(e, 'idle'); return; } if (e.goal) { const p = e.dest; goTo(e, e.goal.x + (Math.random() - .5) * 4, e.goal.z + (Math.random() - .5) * 4); e.dest = p; } }
-        if (o && o.k === 'amove' && UNITS[e.type].weapon) { e.scanT -= dt; if (e.scanT <= 0) { e.scanT = tacOf(e).react; const tg = acquire(e, weaponOf(e).range + 6); if (tg) { e.tgt = tg.id; FSM.go(e, 'engage', { auto: true }); } } }
+        if (o && o.k === 'amove' && UNITS[e.type].weapon) { e.scanT -= dt; if (e.scanT <= 0) { e.scanT = tacOf(e).react; const tg = acquire(e, weaponOf(e).range + (UNITS[e.type].camo ? 0 : 6)); if (tg) { e.tgt = tg.id; FSM.go(e, 'engage', { auto: true }); } } }
       },
       on: { nopath: 'idle' },
     },
@@ -3663,6 +3681,8 @@ FSM.define('unit', {
           /* smart units switch to a better target that wandered into range */
           e.react = (e.react || 0) - dt; if (e.react <= 0 && tac.pick === 'smart') { e.react = 1.2; const b = acquire(e, W.range); if (b && b !== t && targetScore(e, b) > targetScore(e, t) * 1.5) e.tgt = b.id; }
         } else {
+          /* a sniper that picked its own target lets it go rather than leave its hide (a direct attack order still chases) */
+          if (e.autoT && UNITS[e.type].camo) { e.tgt = 0; e.autoT = false; e.path = null; if (e.order) resumeOrder(e); else FSM.go(e, 'idle'); return; }
           if (e.autoT && (dist(e.x, e.z, e.anchor[0], e.anchor[1]) > 34 || (W.min && d < W.min))) { e.tgt = 0; e.autoT = false; if (e.order) resumeOrder(e); else { e.order = { k: 'move', x: e.anchor[0], z: e.anchor[1] }; FSM.go(e, 'move'); } return; }
           e.chaseT -= dt; if (e.chaseT <= 0 && !e.pathPending) { e.chaseT = 1.4; goTo(e, t.x, t.z); }
           steer(e, dt, W.range * .7); turretRest(e, dt);
@@ -4225,7 +4245,7 @@ FSM.define('air', {
         e.scanT -= dt; if (e.scanT <= 0 && D.weapon && (e.ammo > 0 || !D.ammo)) { e.scanT = tacOf(e).react + .3;
           const tg = e.guard ? guardTarget(e) : acquire(e, Math.max(weaponOf(e).range, D.sight)); if (tg) { e.tgt = tg.id; e.order = { k: 'attack', t: tg.id, auto: true }; FSM.go(e, airStateFor(e, e.order)); } }
         if (e.mission && D.ammo && e.ammo <= 0) { FSM.go(e, 'rtb'); return; }
-        if (!D.vtol && t > 60 && e.team === P_TEAM && !e.order && !e.mission) { /* jets don't hang around forever without orders */ FSM.go(e, 'rtb'); }
+        if (!D.vtol && t > 60 && !e.order && !e.mission) { /* jets don't hang around forever without orders */ FSM.go(e, 'rtb'); }
       },
     },
     strike: {
@@ -4847,8 +4867,9 @@ const MISSION = {
     if (s === last) {
       const main = S.enemy.find(x => x.kind === 'main') || S.enemy[S.enemy.length - 1];
       const hqs = SIM.ents.filter(e => e.kind === 'b' && e.team === E_TEAM && e.type === 'hq' && !e.dead).map(e => e.id);
-      const ids = last === 0 ? SIM.ents.filter(e => e.kind === 'b' && e.team === E_TEAM && !e.dead && !BUILDINGS[e.type].line).map(e => e.id) : hqs;
-      G.push({ k: 'destroy', final: true, label: last === 0 ? 'Destroy every enemy structure' : 'Destroy the enemy headquarters', ids, need: ids.length, have: 0, x: (main.cx + .5) * CELL, z: (main.cz + .5) * CELL, r: 26 });
+      const all = SIM.ents.filter(e => e.kind === 'b' && e.team === E_TEAM && !e.dead && !BUILDINGS[e.type].line).map(e => e.id);
+      const every = last === 0 || !hqs.length, ids = every ? all : hqs;                      // no HQ left to aim at: everything it has, never an empty goal
+      G.push({ k: 'destroy', final: true, label: every ? 'Destroy every enemy structure' : 'Destroy the enemy headquarters', ids, need: ids.length, have: 0, x: (main.cx + .5) * CELL, z: (main.cz + .5) * CELL, r: 26 });
       return G;
     }
     const b = BUILD_GOALS[Math.min(s, BUILD_GOALS.length - 1)];
@@ -4872,10 +4893,8 @@ const MISSION = {
       switch (g.k) {
         case 'discover': { const cx = Math.floor(g.x / CELL), cz = Math.floor(g.z / CELL); g.have = SIM.exp[cz * SIM.size + cx] ? 1 : 0; break; }
         case 'capture': {
-          /* goals saved before this fix could point at a fence of the compound, which can never be taken; a facility can
-             also be destroyed.  Re-aim at the facility there, or, if none is left standing, let the goal go. */
-          const t = SIM.get(g.ids[0]);
-          if (!t || t.dead || BUILDINGS[t.type].line) { const f = facilityNear(g.x, g.z, 30); if (f) { Object.assign(g, captureGoal(f)); HUD.goals(); } else { g.have = g.need; g.label += ' (gone)'; break; } }
+          /* a facility can be destroyed before it is taken: then the goal lets go */
+          const t = SIM.get(g.ids[0]); if (!t || t.dead) { g.have = g.need; g.label += ' (gone)'; break; }
           g.have = g.ids.filter(id => { const e = SIM.get(id); return e && !e.dead && e.team === P_TEAM; }).length; break; }
         case 'destroy': g.have = g.ids.filter(id => { const e = SIM.get(id); return !e || e.dead || e.team !== E_TEAM; }).length; break;
         case 'earn': g.have = Math.min(g.need, Math.floor(SIM.teams[P_TEAM].earned - this.base)); break;
@@ -4925,8 +4944,120 @@ TL.define('expand', [
    home.  Levels (GENERAL §03) change how often it thinks, how
    big waves get, whether it scouts, counter-builds against your army,
    harasses your trucks, uses air power, captures neutrals, and whether it
-   can see through the fog (Skynet).
+   can see through the fog (Skynet).  Below Skynet it only knows what INTEL
+   holds: it scouts, probes and radar-sweeps to find you, and strikes at where
+   it last saw you sitting still.
    ═══════════════════════════════════════════════════════════════════════════ */
+/* ── INTEL: what the enemy general believes about you ──────────────────────
+   The general (all but Skynet) has no live view of your army.  It keeps a coarse grid — IC cells a
+   pixel — of decaying belief, fed only by what its own units, buildings and radar sweeps can see right
+   now, and by where incoming fire seems to come from.  Per pixel:
+     bld    belief a structure stands there: fades over ~15 min, wiped quickly once the spot is seen empty
+     mob    belief units are there: fades over ~2 min, and leaks into neighbouring pixels as fast as
+            the units were moving, so a convoy smears into a thin haze while a camp stays a sharp spot
+     spd    the speed seen there (m/s): stillness — a gun line, a parked army, a base — outranks traffic
+     lx/lz  where in the pixel it was last seen;   seenT  when the general last had a good look
+   interest = bld + mob / (1 + spd / 3).  Nobody draws this map; the player never sees it.
+   ids keeps the last sighting of each of your entities (type, place, time) for counter-building and
+   for hunting trucks; sightings older than 5 min are forgotten. */
+const IC = 6, INTEL_FADE = { mob: 120, bld: 900 }, INTEL_FORGET = 300;
+const INTEL = {
+  n: 0, N: 0, t: 0, bld: null, mob: null, spd: null, lx: null, lz: null, seenT: null, cnt: null, ids: new Map(),
+  reset() {
+    const n = this.n = Math.ceil(SIM.size / IC), N = this.N = n * n, F = () => new Float32Array(N);
+    this.bld = F(); this.mob = F(); this.spd = F(); this.lx = F(); this.lz = F(); this.seenT = F().fill(-1e6); this.cnt = F();
+    this.vis = F(); this.oM = F(); this.oB = F(); this.oS = F(); this.oX = F(); this.oZ = F(); this.oW = F(); this.nM = F(); this.nS = F();
+    for (let p = 0; p < N; p++) { const c = this.centre(p); this.lx[p] = c[0]; this.lz[p] = c[1]; }
+    for (let cz = 0; cz < SIM.size; cz++) for (let cx = 0; cx < SIM.size; cx++) this.cnt[Math.floor(cz / IC) * n + Math.floor(cx / IC)]++;
+    this.t = SIM.t; this.ids = new Map();
+  },
+  pix(x, z) { const n = this.n; return clamp(Math.floor(x / CELL / IC), 0, n - 1) + clamp(Math.floor(z / CELL / IC), 0, n - 1) * n; },
+  centre(p) { const n = this.n; return [((p % n) + .5) * IC * CELL, (Math.floor(p / n) + .5) * IC * CELL]; },
+  interest(p) { return this.bld[p] + this.mob[p] / (1 + this.spd[p] / 3); },
+  /* how much a sighting is worth: a costly unit more than a cheap one; an aircraft passing over says little */
+  weigh(e) { if (e.kind === 'b') { const D = BUILDINGS[e.type]; return D.line ? .1 : e.type === 'hq' ? 1.6 : 1; } const D = UNITS[e.type]; return clamp(D.cost / 700, .3, 1.2) * (D.cls === 'air' ? .4 : 1); },
+  speedOf(e) { return e.kind !== 'u' ? 0 : isAir(e) ? (e.vel || 0) : Math.abs(e.sp || 0); },
+  update() {
+    if (!this.n) this.reset();
+    const dt = clamp(SIM.t - this.t, 0, 30); this.t = SIM.t;
+    const n = this.n, N = this.N, s = SIM.size, V = SIM.vis[1], cheat = AI.G().cheat, vis = this.vis;
+    /* how much of each pixel the general can see right now */
+    if (cheat) vis.fill(1); else { vis.fill(0); for (let cz = 0; cz < s; cz++) { const row = Math.floor(cz / IC) * n, o = cz * s; for (let cx = 0; cx < s; cx++) if (V[o + cx]) vis[row + Math.floor(cx / IC)]++; } for (let p = 0; p < N; p++) vis[p] /= this.cnt[p] || 1; }
+    /* what it sees of yours */
+    const { oM, oB, oS, oX, oZ, oW } = this; oM.fill(0); oB.fill(0); oS.fill(0); oX.fill(0); oZ.fill(0); oW.fill(0);
+    for (const e of SIM.ents) {
+      if (e.team !== P_TEAM || e.dead || e.inside || (e.kind !== 'u' && e.kind !== 'b') || !SIM.visTo(E_TEAM, e)) continue;
+      const p = this.pix(e.x, e.z), w = this.weigh(e);
+      if (e.kind === 'b') oB[p] = Math.max(oB[p], w); else { oM[p] += w; oS[p] += this.speedOf(e) * w; }
+      oX[p] += e.x * w; oZ[p] += e.z * w; oW[p] += w;
+      this.ids.set(e.id, { x: e.x, z: e.z, t: SIM.t, type: e.type, k: e.kind });
+    }
+    for (const [id, r] of this.ids) { const e = SIM.get(id); if (!e || e.dead || e.team !== P_TEAM || SIM.t - r.t > INTEL_FORGET) this.ids.delete(id); }
+    /* fade, wipe what it can see is empty, and take in the new sightings */
+    const kM = Math.exp(-dt / INTEL_FADE.mob), kB = Math.exp(-dt / INTEL_FADE.bld);
+    for (let p = 0; p < N; p++) {
+      const v = vis[p]; let m = this.mob[p] * kM, b = this.bld[p] * kB;
+      if (v > .5) this.seenT[p] = SIM.t;
+      if (!oM[p] && v > .35) m *= 1 - .9 * clamp((v - .35) / .45, 0, 1);       // looked, nobody there
+      if (!oB[p] && v > .7) b *= 1 - .9 * clamp((v - .7) / .25, 0, 1);         // a building can hide in the unseen corner of a pixel
+      if (oM[p]) { m = Math.max(m, Math.min(2, oM[p])); this.spd[p] = oS[p] / oM[p]; }
+      if (oB[p]) b = Math.max(b, oB[p]);
+      if (oW[p]) { this.lx[p] = oX[p] / oW[p]; this.lz[p] = oZ[p] / oW[p]; }
+      this.mob[p] = m < .01 ? 0 : m; this.bld[p] = b < .01 ? 0 : b;
+    }
+    /* movers spread: belief leaks to the four neighbours at the speed it was seen moving */
+    const { nM, nS } = this, P = IC * CELL; nM.set(this.mob); for (let p = 0; p < N; p++) nS[p] = this.mob[p] * this.spd[p];
+    for (let p = 0; p < N; p++) {
+      const m = this.mob[p], sp = this.spd[p]; if (m < .02 || sp < .3 || oM[p]) continue;
+      const out = m * clamp(sp * dt / P, 0, 1) * .5, i = p % n, j = (p - i) / n, nb = [];
+      if (i > 0) nb.push(p - 1); if (i < n - 1) nb.push(p + 1); if (j > 0) nb.push(p - n); if (j < n - 1) nb.push(p + n);
+      nM[p] -= out; nS[p] -= out * sp;
+      for (const q of nb) { const a = out / nb.length; if (this.mob[q] + this.bld[q] < .05 && !oW[q]) { const c = this.centre(q); this.lx[q] = c[0]; this.lz[q] = c[1]; } nM[q] += a; nS[q] += a * sp; }
+    }
+    for (let p = 0; p < N; p++) { const m = nM[p]; this.mob[p] = m < .01 ? 0 : m; this.spd[p] = m > 1e-4 ? nS[p] / m : 0; }
+  },
+  /* a hit from something it cannot see: it knows roughly where from, the vaguer the further away */
+  heard(src, d) {
+    const r = clamp(d * .25, 6, 40), a = Math.random() * TAU, k = Math.sqrt(Math.random()) * r, x = src.x + Math.cos(a) * k, z = src.z + Math.sin(a) * k, p = this.pix(x, z);
+    if (src.kind === 'b') this.bld[p] = Math.max(this.bld[p], .8); else { if (this.mob[p] < .8) this.spd[p] = this.speedOf(src); this.mob[p] = Math.max(this.mob[p], .8); }
+    this.lx[p] = x; this.lz[p] = z; return [x, z];
+  },
+  /* the best place to strike from (fx, fz): strong, still, clustered belief, nearer is better */
+  target(fx, fz) {
+    const n = this.n; let best = -1, bs = 0;
+    for (let p = 0; p < this.N; p++) {
+      const i = this.interest(p); if (i < .2) continue; const x = this.lx[p], z = this.lz[p]; if (!SIM.inRegionW(x, z)) continue;
+      const pi = p % n, pj = (p - pi) / n; let nb = 0;
+      for (let j = Math.max(0, pj - 1); j <= Math.min(n - 1, pj + 1); j++) for (let ii = Math.max(0, pi - 1); ii <= Math.min(n - 1, pi + 1); ii++) if (ii !== pi || j !== pj) nb += this.interest(j * n + ii);
+      const sc = (i + .35 * nb) / (1 + dist(fx, fz, x, z) / 180); if (sc > bs) { bs = sc; best = p; }
+    }
+    return best < 0 ? null : { x: this.lx[best], z: this.lz[best], p: best, sure: this.interest(best) };
+  },
+  /* where to look next from (fx, fz): ground it hasn't seen for a while, faint old leads first,
+     not where another searcher is already headed (avoid: pixel ids), not under water */
+  search(fx, fz, avoid = []) {
+    const n = this.n, s = SIM.size; let best = -1, bs = -1;
+    for (let p = 0; p < this.N; p++) {
+      const [x, z] = this.centre(p); if (!SIM.inRegionW(x, z, 2)) continue;
+      const stale = clamp((SIM.t - this.seenT[p]) / INTEL_FORGET, 0, 1); if (stale < .25) continue;
+      const pi = p % n, pj = (p - pi) / n; if (avoid.some(q => Math.abs(q % n - pi) <= 1 && Math.abs(Math.floor(q / n) - pj) <= 1)) continue;
+      const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL); if (WORLD.nav[cz * s + cx] & NAV.WATER) continue;
+      const sc = (stale * (.75 + .5 * Math.random()) + this.interest(p) * 2) / (1 + dist(fx, fz, x, z) / 220); if (sc > bs) { bs = sc; best = p; }
+    }
+    if (best < 0) return null; const [x, z] = this.centre(best); return { x, z, p: best };
+  },
+  serialize() {
+    const P = [], r2 = v => Math.round(v * 100) / 100;
+    for (let p = 0; p < this.N; p++) if (this.bld[p] > .01 || this.mob[p] > .01 || SIM.t - this.seenT[p] < INTEL_FORGET) P.push([p, r2(this.bld[p]), r2(this.mob[p]), r2(this.spd[p]), Math.round(this.lx[p]), Math.round(this.lz[p]), Math.round(this.seenT[p])]);
+    return { n: this.n, p: P, ids: [...this.ids].map(([id, r]) => [id, Math.round(r.x), Math.round(r.z), Math.round(r.t), r.type, r.k]) };
+  },
+  restore(o) {
+    this.reset();
+    for (const [p, b, m, sp, x, z, st] of o.p) { if (p < 0 || p >= this.N) continue; this.bld[p] = b; this.mob[p] = m; this.spd[p] = sp; this.lx[p] = x; this.lz[p] = z; this.seenT[p] = st; }
+    for (const [id, x, z, t, type, k] of o.ids) this.ids.set(id, { x, z, t, type, k });
+  },
+};
+
 const AI_BUILD = {
   easy:   ['refinery', 'barracks', 'factory', 'bunker', 'derrick'],
   medium: ['refinery', 'barracks', 'factory', 'derrick', 'bunker', 'gun', 'airfield', 'sam', 'derrick'],
@@ -4934,11 +5065,13 @@ const AI_BUILD = {
   skynet: ['refinery', 'barracks', 'factory', 'derrick', 'refinery', 'gun', 'airfield', 'tech', 'sam', 'gun', 'derrick', 'radar', 'bunker', 'sam', 'gun', 'derrick'],
 };
 const AI = {
-  brain: { id: 'general' }, wave: 0, known: new Set(), threat: null, waveIds: [], harassT: 60, scoutT: 25, buildT: 0,
+  brain: { id: 'general' }, wave: 0, threat: null, waveIds: [], harassT: 60, scoutT: 25, probeT: 40, scoutId: 0, legs: new Map(), buildT: 0, sweepMsgT: -99,
   G() { return GENERAL[SIM.teams[E_TEAM].general]; },
   level() { return SIM.teams[E_TEAM].general; },
-  reset() { this.wave = 0; this.known = new Set(); this.threat = null; this.waveIds = []; this.harassT = 80; this.scoutT = 30; this.thinkT = 2; this.brain = { id: 'general' }; FSM.start(this.brain, 'general'); },
-  onHit(t, src) { if (t.kind === 'b' || dist(t.x, t.z, ...this.home()) < this.G().defendR) this.threat = { x: src.x, z: src.z, t: SIM.t }; this.known.add(src.id); },
+  reset() { this.wave = 0; this.threat = null; this.waveIds = []; this.harassT = 80; this.scoutT = 30; this.probeT = 40; this.scoutId = 0; this.legs = new Map(); this.thinkT = 2; this.brain = { id: 'general' }; FSM.start(this.brain, 'general'); INTEL.reset(); },
+  /* a hit tells it where the shooter is: exactly if it can see the shooter, roughly if not */
+  onHit(t, src) { const [x, z] = SIM.visTo(E_TEAM, src) ? [src.x, src.z] : INTEL.heard(src, dist(t.x, t.z, src.x, src.z));
+    if (t.kind === 'b' || dist(t.x, t.z, ...this.home()) < this.G().defendR) this.threat = { x, z, t: SIM.t }; },
   home() { const hq = this.hq(); return hq ? [hq.x, hq.z] : [WORLD.W / 2, WORLD.W / 2]; },
   hq() { let best = null; for (const e of SIM.ents) if (e.kind === 'b' && e.team === E_TEAM && e.type === 'hq' && !e.dead && !SIM.dormant(e)) { best = e; break; } return best; },
   mine(fn) { return SIM.ents.filter(e => e.team === E_TEAM && !e.dead && !SIM.dormant(e) && fn(e)); },
@@ -4949,7 +5082,7 @@ const AI = {
   tick(dt) {
     if (!SIM.teams[E_TEAM]) return;
     this.thinkT -= dt; if (this.thinkT > 0) return; this.thinkT = this.G().think * (.8 + Math.random() * .4);
-    for (const e of SIM.ents) if (e.team === P_TEAM && !e.dead && (e.kind === 'b' || e.kind === 'u') && SIM.visTo(E_TEAM, e)) this.known.add(e.id);
+    INTEL.update(); this.recon();
     this.economy(); this.produce();
     FSM.tick(this.brain, this.G().think);
   },
@@ -4984,6 +5117,7 @@ const AI = {
     const fac = this.mine(e => e.kind === 'b' && e.bp >= 1), by = t => fac.filter(b => b.type === t);
     const q = (b, item) => { if (b && b.q.length < 2) return enqueue(b, item).ok; return false; };
     if (trucks < G.trucks && by('refinery').length && by('factory')[0]) q(by('factory')[0], { u: 'truck' });
+    for (const u of this.mine(e => e.kind === 'u' && UNITS[e.type].harvester && FSM.is(e, 'idle'))) sendOrder(u, { k: 'harvest' });   // its trucks back to work, as you'd send yours
     /* engineers: building sites come first (nothing rises without them), spare ones go capturing */
     const engs = this.mine(e => e.kind === 'u' && e.type === 'engineer' && !e.inside && !SIM.dormant(e));
     const sites = this.mine(e => e.kind === 'b' && e.bp < 1 && !SIM.dormant(e)), crew = G.builders || 1;
@@ -4998,7 +5132,7 @@ const AI = {
     const tc = by('tech')[0]; if (tc && !tc.q.length) for (const k of ['armor', 'rockets', 'drones', 'airpower', 'optics', 'artillery']) if (!T.tech[k] && T.funds > TECH[k].cost + 800) { q(tc, { tech: k }); break; }
     if (army.length >= G.maxArmy || T.funds < 400) return;
     /* what to build: counter the player's visible army some of the time */
-    const pl = { inf: 0, veh: 0, air: 0 }; for (const e of SIM.ents) if (e.team === P_TEAM && e.kind === 'u' && !e.dead && (G.cheat || this.known.has(e.id))) pl[UNITS[e.type].cls]++;
+    const pl = { inf: 0, veh: 0, air: 0 }; for (const r of INTEL.ids.values()) if (r.k === 'u') pl[UNITS[r.type].cls]++;
     const tot = pl.inf + pl.veh + pl.air || 1, counter = Math.random() < G.counter;
     const pick = (opts) => { const ok = opts.filter(u => !UNITS[u].tech || T.tech[UNITS[u].tech]); return ok[Math.floor(Math.random() * ok.length)]; };
     const brk = by('barracks')[0], vf = by('factory')[0], af = by('airfield')[0];
@@ -5009,12 +5143,17 @@ const AI = {
     if (vf && lvl !== 'easy' && infN >= 6 && !AI.mine(e => e.kind === 'u' && e.type === 'ambulance').length && !vf.q.some(it => it.u === 'ambulance') && Math.random() < .3) q(vf, { u: 'ambulance' });
     if (af && Math.random() < G.air && T.funds > 1400) q(af, { u: pick(['fighter', 'drone', 'sdrone', 'bomber']) });
   },
-  target() {
-    const h = this.home(); let best = null, bd = 1e18;
-    for (const id of this.known) { const e = SIM.get(id); if (!e || e.dead || e.team !== P_TEAM) { this.known.delete(id); continue; } const d = d2(h[0], h[1], e.x, e.z) * (e.kind === 'b' ? .6 : 1); if (d < bd) { bd = d; best = e; } }
-    if (!best && this.G().cheat) for (const e of SIM.ents) if (e.team === P_TEAM && e.kind === 'b' && !e.dead) { best = e; break; }
-    return best;
+  /* the best known place to hit, judged from (x, z) (home by default): a belief, not a live position */
+  target(x, z) { if (x == null) [x, z] = this.home(); return INTEL.target(x, z); },
+  /* radar sweep: confirm a lead it hasn't looked at lately, else look somewhere it hasn't been */
+  recon() {
+    const rd = this.mine(e => e.kind === 'b' && e.bp >= 1 && BUILDINGS[e.type].power === 'sweep' && !(e.sweepT > SIM.t))[0]; if (!rd || this.G().cheat) return;
+    const t = this.target(), q = t && SIM.t - INTEL.seenT[t.p] > 30 ? t : INTEL.search(rd.x, rd.z, [...this.legs.values()]); if (!q) return;
+    SIM.reveals.push({ team: E_TEAM, x: q.x, z: q.z, r: SWEEP.r, until: SIM.t + SWEEP.dur }); rd.sweepT = SIM.t + SWEEP.cd;
+    if (SIM.t - this.sweepMsgT > 60 && SIM.ents.some(e => e.team === P_TEAM && !e.dead && !e.inside && (e.kind === 'u' || e.kind === 'b') && d2(e.x, e.z, q.x, q.z) < SWEEP.r * SWEEP.r)) { this.sweepMsgT = SIM.t; HUD.toast('An enemy radar sweep passed over your position.', 'warn'); }
   },
+  /* the middle of a group */
+  centre(list) { let x = 0, z = 0; for (const u of list) { x += u.x; z += u.z; } return list.length ? [x / list.length, z / list.length] : this.home(); },
   send(units, x, z, k = 'amove') { const slots = formation(units, x, z); SPOT.group(units, () => units.forEach((u, i) => { if (isAir(u)) { if (u.type === 'bomber') sendOrder(u, { k: 'attack', x, z }); else if (u.type !== 'drone') sendOrder(u, { k: 'amove', x, z }); } else sendOrder(u, { k, x: slots[i][0], z: slots[i][1] }); })); },
   muster() { const h = this.home(), d = this.playerDir(); return [h[0] + d[0] * 28, h[1] + d[1] * 28]; },
 };
@@ -5027,21 +5166,33 @@ FSM.define('general', {
         const G = AI.G(), army = AI.field().filter(u => !isAir(u) || !FSM.is(u, 'parked')), idle = army.filter(u => FSM.is(u, 'idle') && !UNITS[u.type].harvester);
         for (const u of AI.army()) if (u.post && FSM.is(u, 'idle') && dist(u.x, u.z, u.post[0], u.post[1]) > 22) sendOrder(u, { k: 'move', x: u.post[0] + (Math.random() - .5) * 14, z: u.post[1] + (Math.random() - .5) * 14 });   // garrisons go home
         if (AI.threat && SIM.t - AI.threat.t < 8) { FSM.go(g, 'defend'); return; }
-        const m = AI.muster(); for (const u of idle) if (!isAir(u) && dist(u.x, u.z, m[0], m[1]) > 26) sendOrder(u, { k: 'move', x: m[0] + (Math.random() - .5) * 18, z: m[1] + (Math.random() - .5) * 18 });
-        /* scouting: one fast unit learns where the player lives */
-        if (G.scout) { AI.scoutT -= G.think; if (AI.scoutT <= 0) { AI.scoutT = 90; const s = army.find(u => u.type === 'jeep' || u.type === 'drone'); if (s) { const tgt = SIM.ents.find(e => e.team === P_TEAM && e.kind === 'b' && !e.dead); if (tgt) sendOrder(s, { k: 'move', x: tgt.x + (Math.random() - .5) * 40, z: tgt.z + (Math.random() - .5) * 40 }); } } }
-        if (G.harass) { AI.harassT -= G.think; if (AI.harassT <= 0) { AI.harassT = 70 + Math.random() * 40; const fast = idle.filter(u => u.type === 'jeep' || u.type === 'sdrone').slice(0, 3); const tr = SIM.ents.find(e => e.team === P_TEAM && e.type === 'truck' && !e.dead && AI.known.has(e.id)); if (fast.length && tr) AI.send(fast, tr.x, tr.z); } }
+        const m = AI.muster(); for (const u of idle) if (!isAir(u) && u.id !== AI.scoutId && dist(u.x, u.z, m[0], m[1]) > 26) sendOrder(u, { k: 'move', x: m[0] + (Math.random() - .5) * 18, z: m[1] + (Math.random() - .5) * 18 });
+        for (const id of AI.legs.keys()) { const u = SIM.get(id); if (!u || u.dead || FSM.is(u, ['idle', 'loiter'])) AI.legs.delete(id); }
+        /* scouting: one fast unit walks a search pattern — ground it hasn't seen lately, old leads first */
+        if (G.scout) { AI.scoutT -= G.think; let s = SIM.get(AI.scoutId);
+          if (!s || s.dead || s.team !== E_TEAM) { s = army.find(u => (u.type === 'jeep' || u.type === 'drone') && FSM.is(u, ['idle', 'loiter'])); AI.scoutId = s ? s.id : 0; }
+          if (s && (AI.scoutT <= 0 || FSM.is(s, ['idle', 'loiter']))) { const q = INTEL.search(s.x, s.z, [...AI.legs.values()]); if (q) { AI.scoutT = 60; AI.legs.set(s.id, q.p); sendOrder(s, { k: 'move', x: q.x, z: q.z }); } } }
+        /* harassment: fast units go for a truck seen in the last half minute, where it was seen */
+        if (G.harass) { AI.harassT -= G.think; if (AI.harassT <= 0) { AI.harassT = 70 + Math.random() * 40; const fast = idle.filter(u => u.type === 'jeep' || u.type === 'sdrone').slice(0, 3);
+          let tr = null; for (const r of INTEL.ids.values()) if (r.type === 'truck' && SIM.t - r.t < 30 && (!tr || r.t > tr.t)) tr = r; if (fast.length && tr) AI.send(fast, tr.x, tr.z); } }
         const need = G.attackAt * Math.pow(G.waveGrow, AI.wave);
+        /* no lead at all: a small probe goes looking, the fastest few idle hands */
+        if (!AI.target() && SIM.t >= G.firstWave * .5) { AI.probeT -= G.think; if (AI.probeT <= 0) { AI.probeT = G.scout ? 50 : 80;
+          const pr = idle.filter(u => !isAir(u) && u.id !== AI.scoutId).sort((a, b) => UNITS[b.type].speed - UNITS[a.type].speed).slice(0, 3);
+          const q = pr.length && INTEL.search(...AI.home(), [...AI.legs.values()]); if (q) { for (const u of pr) AI.legs.set(u.id, q.p); AI.send(pr, q.x, q.z); } } }
         if (AI.value(army) >= need && AI.target() && SIM.t - g.since > 20 && SIM.t >= G.firstWave) FSM.go(g, 'attack');
       },
     },
     attack: {
-      enter(g) { const army = AI.field().filter(u => !UNITS[u.type].harvester && u.type !== 'engineer'); AI.waveIds = army.map(u => u.id); g.start = AI.value(army); const t = AI.target(); if (t) AI.send(army, t.x, t.z); g.retarget = 12; AI.wave++; if (AI.wave === 1) HUD.toast('Enemy forces are on the move.', 'bad'); },
+      enter(g) { const army = AI.field().filter(u => !UNITS[u.type].harvester && u.type !== 'engineer'); AI.waveIds = army.map(u => u.id); g.start = AI.value(army); const t = AI.target(); if (t) AI.send(army, t.x, t.z); g.retarget = 12; g.lost = 0; AI.wave++; if (AI.wave === 1) HUD.toast('Enemy forces are on the move.', 'bad'); },
       tick(g, dt) {
         const wave = AI.waveIds.map(id => SIM.get(id)).filter(u => u && !u.dead);
         if (AI.threat && SIM.t - AI.threat.t < 5 && AI.level() !== 'easy') { const h = AI.home(); if (dist(AI.threat.x, AI.threat.z, h[0], h[1]) < AI.G().defendR * .6) { FSM.go(g, 'defend'); return; } }
         if (AI.value(wave) < g.start * .3) { const h = AI.home(); for (const u of wave) sendOrder(u, { k: 'move', x: h[0] + (Math.random() - .5) * 20, z: h[1] + (Math.random() - .5) * 20 }); FSM.go(g, 'develop'); return; }
-        g.retarget -= dt; if (g.retarget <= 0) { g.retarget = 10; const t = AI.target(); if (!t) { FSM.go(g, 'develop'); return; } AI.send(wave.filter(u => isAir(u) ? FSM.is(u, 'loiter') : FSM.is(u, 'idle')), t.x, t.z); }
+        /* every 10 s: the freshest lead from where the wave stands; none left, search nearby for a while, then go home */
+        g.retarget -= dt; if (g.retarget <= 0) { g.retarget = 10; const c = AI.centre(wave), t = AI.target(c[0], c[1]), free = wave.filter(u => isAir(u) ? FSM.is(u, 'loiter') : FSM.is(u, 'idle'));
+          if (t) { g.lost = 0; AI.send(free, t.x, t.z); }
+          else { g.lost = (g.lost || 0) + 10; const q = g.lost <= 40 && INTEL.search(c[0], c[1], [...AI.legs.values()]); if (!q) { FSM.go(g, 'develop'); return; } if (free.length) AI.send(free, q.x, q.z); } }
       },
     },
     defend: {
@@ -5447,7 +5598,7 @@ const SQUADS = {
   },
   centre(ids) { let x = 0, z = 0; for (const id of ids) { const e = SIM.get(id); x += e.x; z += e.z; } return [x / ids.length, z / ids.length]; },
   serialize() { return this.list; },
-  restore(l) { this.list = l || {}; },
+  restore(l) { this.list = l; },
 };
 /* MODE: what the next click / tap / A press means */
 const MODE = {
@@ -6392,7 +6543,7 @@ function settingsChanged(p) {
   saveSettings(); applySettings(p);
 }
 function applySettings(p = '') {
-  const root = document.documentElement, S = SETTINGS;
+  const root = document.documentElement, S = SETTINGS; applyLevels();                    // difficulty knobs → GENERAL / TACTICS
   root.style.setProperty('--ui', S.ui.scale); root.dataset.cb = S.ui.colorblind ? '1' : '0';
   root.dataset.motion = S.ui.motion === 'reduced' || (S.ui.motion === 'system' && matchMedia('(prefers-reduced-motion: reduce)').matches) ? 'reduced' : '';
   $('#mini').hidden = !S.ui.minimap && !$('#mini').classList.contains('big');
@@ -6421,6 +6572,7 @@ const MENU = {
       ['Audio', 'Mix, ambience, background behaviour', 'audio', () => AUDIOPAGE.open(), true],
       ['Controls', 'Mouse, touch, gamepad, keyboard', 'pad', () => CTRLPAGE.open(), true],
       ['Interface', 'Scale, health bars, hints, colour', 'eye', () => UIPAGE.open(), true],
+      ['Difficulty', 'What each skill level does, to tune', 'goal', () => DIFFPAGE.open(), true],
       ['Data', 'Export, import, reset', 'data', () => DATAPAGE.open(), true],
       ['Field manual', 'How to play on every device', 'info', () => ABOUT.open(), true],
     ];
@@ -6521,7 +6673,7 @@ const OPS = {
       UI.row('Mode', 'Frontier opens the map in stages, each gated by objectives', lv([['frontier', 'Frontier'], ['skirmish', 'Open map']], 'mode', 'Mode')), fr,
       UI.grp('Opposition', 3), UI.row('Enemy general', 'Strategy: economy, waves, scouting, counters, air power', lv(lvls, 'general', 'Enemy general')),
       UI.row('Enemy units', 'Tactics: reactions, aim, target choice', lv(lvls, 'theirUnits', 'Enemy units')), UI.row('Your units', 'How cleverly your own units fight on their own', lv(lvls, 'yourUnits', 'Your units')),
-      UI.grp('Rules', 4), UI.row('Starting funds', '', lv([[3000, '$3k'], [5000, '$5k'], [8000, '$8k'], [12000, '$12k']], 'funds', 'Starting funds')),
+      UI.grp('Rules', 4), UI.row('Starting funds', 'You and the enemy both start with this',  lv([[3000, '$3k'], [5000, '$5k'], [8000, '$8k'], [12000, '$12k']], 'funds', 'Starting funds')),
       UI.row('Fog of war', 'Hide what your forces cannot see', UI.rocker(() => d.fog, v => d.fog = v, 'Fog of war')),
       h('div', { class: 'btnrow' }, h('button', { class: 'pbtn primary', type: 'button', text: 'Deploy', onclick: () => { PROFILE.lastOp = { ...d, seed: '' }; saveProfile(); LAYERS.closeAll(() => GAME.newGame({ ...d, seed: d.seed || randomSeed() })); } })));
     refresh();
@@ -6601,9 +6753,55 @@ const ABOUT = { open() { page('Field manual', 'How to play', [
   h('p', { class: 'ptext', text: 'Support: riflemen and rocket troopers riding in a transport helicopter fire out of its doors at anything below it, on the ground or in the air. Fighter jets can Guard ground or Guard air: they fly to the point, hold station over it and take on only that kind of target nearby, going home to rearm and coming back on their own until you give them another order. Repair trucks look after vehicles and ambulances look after infantry (and carry four, who heal on the way). A Radio Operator fights like a rifleman, but calls the nearest free ambulance or repair truck to casualties around him and spots for your artillery (spotted targets are shelled far more accurately, and idle guns in range open up on them), even from inside a vehicle. A cargo plane also takes up to two vehicles (two seats each), and paradrops them too. Disembark (Shift+V) lets everyone out where a transport stands: a vehicle, a landed helicopter or a parked plane. Fighters, bombers and drones keep their last move, attack or guard order: when they run dry they go home, rearm or recharge, and go back to it, until the target is destroyed (then they come home) or you give a new order.' }),
   h('p', { class: 'ptext', text: 'Wounded infantry sent to your barracks, and damaged vehicles sent to your vehicle depot (right-click the building), are patched up and then return to where they were. Unarmed units under fire run for cover behind your guns, then carry on with their job. Idle engineers fix your damaged buildings nearby, and idle repair trucks go to damaged vehicles close by.' }),
   h('p', { class: 'ptext', text: 'Snipers that stand still and hold fire blend in: the enemy cannot see them unless they come very close or bring a drone, a bunker or a radar. Heavy vehicles run over infantry in their way. Infantry inside an APC fire through its ports. A finished radar can run a recon sweep that lifts the fog over any point for a short while. Any finished building except your last HQ can be sold back for half its value, less damage (press Sell twice).' }),
+  h('p', { class: 'ptext', text: 'The enemy general (below Skynet) only knows what its own units, buildings and radar have seen, plus roughly where incoming fire came from. It sends scouts and probes to find you, and what it saw fades from its memory. Things sitting still draw its attention more than things passing by, so a camped army or a gun line is easier for it to find again than a fast patrol. Skynet sees everything.' }),
   UI.grp('Readouts', 3), h('p', { class: 'ptext', text: 'Bars show health; dots show what a unit carries — missiles on a fighter, troops in an APC or cargo plane, ore in a truck, a drone\u2019s battery.' }),
   UI.grp('Saving', 4), h('p', { class: 'ptext', text: 'The game saves itself. Opening the menu pauses. Export your data from the Data page to continue elsewhere.' }),
   h('p', { class: 'ptext', style: { opacity: .6, marginTop: '18px' }, text: `Version ${VERSION} · three.js r${THREE.REVISION}` })]); } };
+/* ── difficulty: every knob of each level, editable; the level names stay, their meaning is yours ── */
+const DIFFPAGE = {
+  lvl: null,
+  open() {
+    const L = UI; this.lvl = this.lvl || (GAME.op && GAME.op.general) || 'medium';
+    const box = h('div'), draw = () => box.replaceChildren(...this.rows(draw));
+    page('Settings', 'Difficulty', [L.grp('Level', 1),
+      L.row('Level to edit', 'Each level keeps its own values. Choose which level you play under New operation.', L.lever(AI_LEVELS.map(k => [k, AI_NAMES[k]]), () => this.lvl, v => { this.lvl = v; draw(); }, 'Level to edit')), box]);
+    draw();
+  },
+  rows(draw) {
+    const L = UI, l = this.lvl, g = `levels.general.${l}.`, t = `levels.tactics.${l}.`;
+    const F = (p, min, max, step, fmt, label) => L.sFader(p, { min, max, step, fmt, label }), pc = v => Math.round(v * 100) + '%', sec = v => v >= 60 ? `${Math.floor(v / 60)} min${v % 60 ? ' ' + v % 60 + ' s' : ''}` : v + ' s';
+    return [
+      L.grp('Enemy general', 2),
+      L.row('Thinks every', 'How often it reviews the war', F(g + 'think', .3, 6, .1, v => v.toFixed(1) + ' s', 'Thinks every')),
+      L.row('First attack after', 'No wave before this much game time', F(g + 'firstWave', 60, 1200, 10, sec, 'First attack after')),
+      L.row('First wave worth', 'Army value it gathers before it attacks', F(g + 'attackAt', 800, 10000, 100, v => '$' + fmtMoney(v), 'First wave worth')),
+      L.row('Waves grow by', 'Each wave over the one before', F(g + 'waveGrow', 1, 1.6, .05, v => '+' + Math.round((v - 1) * 100) + '%', 'Waves grow by')),
+      L.row('Largest army', 'It stops training at this many fighting units', F(g + 'maxArmy', 6, 100, 1, v => v + ' units', 'Largest army')),
+      L.row('Ore trucks', '', F(g + 'trucks', 0, 8, 1, String, 'Ore trucks')),
+      L.row('Engineers per site', 'More build faster', F(g + 'builders', 1, 4, 1, String, 'Engineers per site')),
+      L.row('Defends within', 'Fire this close to its HQ brings its army home', F(g + 'defendR', 30, 200, 5, v => v + ' m', 'Defends within')),
+      L.row('Counter-builds', 'How often it trains against the army it has seen you use', F(g + 'counter', 0, 1, .05, pc, 'Counter-builds')),
+      L.row('Air power', 'Chance to order aircraft', F(g + 'air', 0, 1, .05, pc, 'Air power')),
+      L.row('Scouts', 'Keeps a jeep or drone searching for you', L.sRocker(g + 'scout', 'Scouts')),
+      L.row('Harasses trucks', 'Fast raids on ore trucks it has spotted', L.sRocker(g + 'harass', 'Harasses trucks')),
+      L.row('Expands', 'Captures neutral sites and builds extra pumps', L.sRocker(g + 'expand', 'Expands')),
+      L.row('Sees through fog', 'Knows where everything of yours is, all the time', L.sRocker(g + 'cheat', 'Sees through fog')),
+      L.grp('Unit skill', 3),
+      h('p', { class: 'ptext', text: 'Used by whichever side is set to this level under New operation: enemy units, your units, or both.' }),
+      L.row('Notice range', 'How far past their weapon range idle units spot a target', F(t + 'acquire', .5, 1.5, .05, v => v.toFixed(2) + '×', 'Notice range')),
+      L.row('Reaction time', '', F(t + 'react', .05, 1.5, .05, v => v.toFixed(2) + ' s', 'Reaction time')),
+      L.row('Accuracy', '', F(t + 'acc', .3, 1, .01, pc, 'Accuracy')),
+      L.row('Target choice', 'Nearest; best weapon match; or best match while sharing fire', L.sLever(t + 'pick', [['nearest', 'Nearest'], ['counter', 'Counter'], ['smart', 'Smart']], 'Target choice')),
+      L.row('Fall back at', 'Badly hurt units head home below this health', F(t + 'retreat', 0, .6, .05, v => v ? pc(v) : 'Never', 'Fall back at')),
+      L.row('Leads moving targets', 'Aims where a mover will be', L.sRocker(t + 'lead', 'Leads moving targets')),
+      L.row('Spreads fire', 'Avoids wasting shots on targets already finished', L.sRocker(t + 'spread', 'Spreads fire')),
+      L.grp('Defaults', 4),
+      h('div', { class: 'btnrow' }, L.confirmBtn(`Reset ${AI_NAMES[l]} to defaults`, '', () => {
+        SETTINGS.levels.general[l] = structuredClone(DEFAULT_SETTINGS.levels.general[l]); SETTINGS.levels.tactics[l] = structuredClone(DEFAULT_SETTINGS.levels.tactics[l]);
+        saveSettings(); applySettings('levels'); draw(); HUD.toast(`${AI_NAMES[l]} is back to its defaults.`, 'ok'); })),
+    ];
+  },
+};
 /* ── end of operation ── */
 const DEBRIEF = { open(win, abandoned) {
   const st = SIM.stats, op = GAME.op;
@@ -6666,12 +6864,20 @@ function spawnSquad(team, x, z, list, R) {
     out.push(mkUnit(type, team, (c[0] + .5) * CELL + R.r(-1, 1), (c[1] + .5) * CELL + R.r(-1, 1), { yaw: R.f() * TAU })); }
   return out;
 }
+/* the bases further along the frontier: part of the map, the same at every level, asleep until the frontier reaches them */
 const ENEMY_BASES = {
-  fob:     { blds: ['hq', 'refinery', 'barracks', 'bunker', 'ibunker'], units: [['engineer', 1], ['rifle', 6], ['rocket', 2], ['jeep', 1]] },
   outpost: { blds: ['barracks', 'bunker', 'ibunker', 'gun', 'radar'], units: [['rifle', 5], ['rocket', 2], ['tank', 1]] },
   main:    { blds: ['hq', 'refinery', 'barracks', 'factory', 'airfield', 'tech', 'gun', 'gun', 'sam', 'radar', 'bunker'], units: [['engineer', 2], ['tank', 3], ['rifle', 4], ['rocket', 2], ['aa', 1], ['apc', 1]] },
 };
-const LEVEL_K = { easy: .6, medium: 1, hard: 1.3, skynet: 1.6 };
+/* both generals, you and the computer, start alike: an HQ, a refinery toward the nearest ore, this squad,
+   and the same funds.  The difficulty level only changes how the computer's general thinks. */
+const START_SQUAD = [['engineer', 2], ['rifle', 4], ['rocket', 1], ['jeep', 1]];
+function startBase(team, hq, R) {
+  const c = [hq.cx + 1, hq.cz + 1], ore = WORLD.sites.ore.filter(o => o.stage === 0).sort((a, b) => Math.hypot(a.cx - c[0], a.cz - c[1]) - Math.hypot(b.cx - c[0], b.cz - c[1]))[0];
+  const dx = ore ? Math.sign(ore.cx - c[0]) : 1, dz = ore ? Math.sign(ore.cz - c[1]) : 0;
+  placeNear('refinery', team, c[0] + dx * 6, c[1] + dz * 6, R, 0, 5);
+  return spawnSquad(team, hq.x, hq.z + 16, START_SQUAD, R);
+}
 
 const GAME = {
   op: null, world: false, over: false, loading: false, paused: new Set(), tod: .3, last: 0, fogT: 0, defT: 2, matKey: '', modelKey: '', ft: [], autoT: 0, time: 0, cloud: [0, 0],
@@ -6690,9 +6896,9 @@ const GAME = {
         else { AUDIO.suspend(false); this.pause(false, 'hidden'); this.last = performance.now() / 1000; }
       });
       addEventListener('pagehide', () => SAVE.write(true));
-      const save = SAVE.read();
+      const save = SAVE.read(), stale = !save && SAVE.stale(); if (stale) SAVE.clear();
       if (save) { try { await this.load(save); } catch (e) { console.error('load failed', e); HUD.toast('The saved operation could not be restored; starting fresh.', 'warn'); SAVE.clear(); await this.newGame({ ...DEFAULT_OP, seed: randomSeed() }); } }
-      else await this.newGame({ ...DEFAULT_OP, ...(PROFILE.lastOp || {}), seed: randomSeed() }, true);
+      else { await this.newGame({ ...DEFAULT_OP, ...(PROFILE.lastOp || {}), seed: randomSeed() }, true); if (stale) HUD.toast('Your saved operation was from an older version of the game and cannot be continued. A new one has begun.', 'warn'); }
       this.loop = this.loop.bind(this); requestAnimationFrame(this.loop);
       MENU.open();
     } catch (e) { console.error(e); BOOT.fail('Something went wrong while setting the table.\n\n' + (e && e.stack || e)); }
@@ -6736,23 +6942,20 @@ const GAME = {
     HUD.toast(`${opName(op)} · ${BIOMES[op.biome].name}`, 'goal');
   },
   spawn(op) {
-    const S = WORLD.sites, R = makeRng(WORLD.seedN + 4242), last = WORLD.plan.length - 1, lk = LEVEL_K[op.general] || 1;
+    const S = WORLD.sites, R = makeRng(WORLD.seedN + 4242);
     /* resources */
     for (const o of S.oil) mkRes('oil', o.cx * CELL, o.cz * CELL);
     for (const o of S.ore) mkRes('ore', (o.cx + .5) * CELL, (o.cz + .5) * CELL, { amt: 6000, seed: o.cx * 977 + o.cz });
     spawnCiv();                                                                  // houses first: bases and compounds are laid out round them
     /* player */
     const p = S.player, hq = mkBld('hq', P_TEAM, p.cx - 1, p.cz - 1, { built: true }); hq.site = true;
-    const ore = S.ore.filter(o => o.stage === 0).sort((a, b) => Math.hypot(a.cx - p.cx, a.cz - p.cz) - Math.hypot(b.cx - p.cx, b.cz - p.cz))[0];
-    const dirx = ore ? Math.sign(ore.cx - p.cx) : 1, dirz = ore ? Math.sign(ore.cz - p.cz) : 0;
-    placeNear('refinery', P_TEAM, p.cx + dirx * 6, p.cz + dirz * 6, R, 0, 5);
-    spawnSquad(P_TEAM, hq.x, hq.z + 16, [['engineer', 2], ['rifle', 4], ['rocket', 1], ['jeep', 1]], R);
-    /* enemy bases: dormant until the frontier reaches them */
+    startBase(P_TEAM, hq, R);
+    /* the computer's start, the same as yours; then its bases further along the frontier, dormant until it reaches them */
     for (const site of S.enemy) {
-      const kind = last === 0 ? 'main' : site.kind, B = ENEMY_BASES[kind], x = (site.cx + .5) * CELL, z = (site.cz + .5) * CELL;
+      if (site.stage === 0) { const ehq = placeNear('hq', E_TEAM, site.cx, site.cz, R, 0, 3); if (ehq) startBase(E_TEAM, ehq, R); continue; }
+      const B = ENEMY_BASES[site.kind] || ENEMY_BASES.outpost, x = (site.cx + .5) * CELL, z = (site.cz + .5) * CELL;
       let first = null; for (const t of B.blds) { const b = t === 'hq' ? placeNear('hq', E_TEAM, site.cx, site.cz, R, 0, 3) : placeNear(t, E_TEAM, site.cx, site.cz, R, BUILDINGS[t].weapon ? 9 : 5, BUILDINGS[t].weapon ? 16 : 13); if (b && !first) first = b; }
-      const units = B.units.map(([t, n]) => [t, Math.max(1, Math.round(n * lk))]); if (op.general === 'hard' || op.general === 'skynet') units.push(['tank', kind === 'fob' ? 1 : 2]);
-      const sq = spawnSquad(E_TEAM, x, z, units, R); for (const u of sq) u.post = [x, z];   // a garrison: holds its base, never joins an attack wave
+      const sq = spawnSquad(E_TEAM, x, z, B.units, R); for (const u of sq) u.post = [x, z];   // a garrison: holds its base, never joins an attack wave
       manBunkers(E_TEAM, sq);
     }
     /* neutral facilities, fenced, gate toward the middle of the map */
@@ -6771,29 +6974,28 @@ const GAME = {
     const op = save.op; this.op = op; this.over = false;
     await this.prepare(op);
     BOOT.step('Restoring the operation', .9); await yieldFrame();
-    SIM.nid = save.nid; SIM.t = save.t; SIM.teams = save.teams; SIM.stats = save.stats || SIM.stats;
+    SIM.nid = save.nid; SIM.t = save.t; SIM.teams = save.teams; SIM.stats = save.stats;
     for (const e of save.ents) {
       if (e.dead && e.kind !== 'w') continue; e.sel = false; e.gone = false;
       if (e.pathPending) { e.pathPending = false; if (e.goal) PF.request(e, e.goal.x, e.goal.z); }
       SIM.add(e);
-      if (e.kind === 'b') { if (!e.pax) e.pax = []; if (!e.site && !BUILDINGS[e.type].line) flattenRect(e.cx * CELL, e.cz * CELL, (e.cx + e.w) * CELL, (e.cz + e.d) * CELL, 6); occupy(e); }
+      if (e.kind === 'b') { if (!e.site && !BUILDINGS[e.type].line) flattenRect(e.cx * CELL, e.cz * CELL, (e.cx + e.w) * CELL, (e.cz + e.d) * CELL, 6); occupy(e); }
     }
-    if (!save.civ) spawnCiv();                                                   // saves from before village houses were buildings
-    if (save.exp) SIM.exp = rleDec(save.exp, SIM.size * SIM.size);
+    SIM.exp = rleDec(save.exp, SIM.size * SIM.size);
     TERRAIN.restoreOverlay(save.over); SQUADS.restore(save.squads);
-    AI.reset(); if (save.ai) { AI.wave = save.ai.wave || 0; AI.known = new Set(save.ai.known || []); if (save.ai.brain && save.ai.brain.fsm) AI.brain = save.ai.brain; AI.harassT = save.ai.harassT ?? 80; AI.scoutT = save.ai.scoutT ?? 30; }
+    AI.reset(); const A = save.ai; Object.assign(AI, { wave: A.wave, brain: A.brain, harassT: A.harassT, scoutT: A.scoutT, probeT: A.probeT, scoutId: A.scoutId }); INTEL.restore(A.intel);
     MISSION.restore(save.mission); updateFog(); MINI.build();
-    const c = save.cam || {}; CAM.set(c.x ?? WORLD.W / 2, c.z ?? WORLD.W / 2, c.dist, c.yaw, c.pitch);
+    const c = save.cam; CAM.set(c.x, c.z, c.dist, c.yaw, c.pitch);
     await this.warmScene();
-    this.tod = save.tod ?? .3; this.world = true; FSM.send(this, 'play', null, 'app'); BOOT.hide();
-    if (save.sel) SEL.set(save.sel.map(id => SIM.get(id)).filter(e => e && e.team === P_TEAM && !e.inside));
+    this.tod = save.tod; this.world = true; FSM.send(this, 'play', null, 'app'); BOOT.hide();
+    SEL.set(save.sel.map(id => SIM.get(id)).filter(e => e && e.team === P_TEAM && !e.inside));
     HUD.goals(); HUD.squads(); HUD.dirty = true;
     HUD.toast(`Welcome back · ${opName(op)}`, 'goal');
   },
   serialize() {
-    return { format: 'sandfront3-save', v: 1, civ: 1, version: VERSION, saved: Date.now(), op: this.op, t: SIM.t, nid: SIM.nid, tod: this.tod,
+    return { format: 'sandfront3-save', v: SAVE_VERSION, version: VERSION, saved: Date.now(), op: this.op, t: SIM.t, nid: SIM.nid, tod: this.tod,
       ents: SIM.ents.filter(e => !e.gone && !(e.dead && e.kind !== 'w')), teams: SIM.teams, stats: SIM.stats, exp: rleEnc(SIM.exp), over: TERRAIN.serializeOverlay(),
-      squads: SQUADS.serialize(), mission: MISSION.serialize(), ai: { wave: AI.wave, known: [...AI.known], brain: AI.brain, harassT: AI.harassT, scoutT: AI.scoutT },
+      squads: SQUADS.serialize(), mission: MISSION.serialize(), ai: { wave: AI.wave, brain: AI.brain, harassT: AI.harassT, scoutT: AI.scoutT, probeT: AI.probeT, scoutId: AI.scoutId, intel: INTEL.serialize() },
       cam: { ...CAM.tgt }, sel: [...SEL.ids] };
   },
   end(win, abandoned = false, why = '') {
