@@ -269,6 +269,26 @@ async function ensureFonts() {
     outputDirName: 'kalam',
     licenseTarget: 'kalam-OFL.txt',
   });
+
+  await writeFontFaceSheet({
+    packageName: 'fraunces',
+    family: 'Fraunces',
+    weights: [600],
+    filePattern: (weight) => `fraunces-latin-${weight}-normal.woff2`,
+    cssFileName: 'fraunces.css',
+    outputDirName: 'fraunces',
+    licenseTarget: 'fraunces-OFL.txt',
+  });
+
+  await writeFontFaceSheet({
+    packageName: 'figtree',
+    family: 'Figtree',
+    weights: [400, 600],
+    filePattern: (weight) => `figtree-latin-${weight}-normal.woff2`,
+    cssFileName: 'figtree.css',
+    outputDirName: 'figtree',
+    licenseTarget: 'figtree-OFL.txt',
+  });
 }
 
 await ensureVendorAssets();
