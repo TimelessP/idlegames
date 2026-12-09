@@ -335,6 +335,15 @@ kbd { font: 700 .8em/1 var(--f-label); border: 1.5px solid var(--ink-3); border-
 .frames i { width: 14px; height: 14px; border: 1.5px solid var(--ink-3); border-radius: 2px; }
 .frames i.got { background: var(--ok); border-color: var(--ok); }
 .frames i.cur { background: var(--ink); border-color: var(--ink); }
+/* receiver: a ring marks the frame the camera sees now; blue fill = already had it (the loop has come round again) */
+.frames i.now { outline: 2.5px solid var(--ink); outline-offset: 1.5px; transform: scale(1.2); }
+.frames i.now.again { background: var(--link); border-color: var(--link); }
+.flegend { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; margin: 8px 0 0; font-size: .8em; color: var(--ink-2); }
+.flegend span { display: inline-flex; align-items: center; gap: 6px; }
+.flegend i { width: 12px; height: 12px; border: 1.5px solid var(--ink-3); border-radius: 2px; display: inline-block; }
+.flegend i.got { background: var(--ok); border-color: var(--ok); }
+.flegend i.again { background: var(--link); border-color: var(--link); outline: 2px solid var(--ink); outline-offset: 1px; }
+.campos { text-align: center; min-height: 1.5em; margin: 4px 0 0; color: var(--ink-2); }
 .camstage { position: relative; width: 100%; aspect-ratio: 4/3; max-height: 52vh; background: #000; border-radius: 4px; overflow: hidden; }
 .camstage video { width: 100%; height: 100%; object-fit: cover; }
 .camstage video.mirrored { transform: scaleX(-1); }
@@ -1977,12 +1986,14 @@ const CAM = {
     this.col = QRF.collector();
     LAYERS.open('Scan QR codes', b => {
       const video = h('video', { autoplay: true, muted: true, playsinline: true }), msg = h('div', { class: 'msg', text: 'Starting the camera…' }), errEl = h('p', { class: 'note bad', role: 'alert', hidden: true });
-      const prog = h('p', { class: 'num', 'aria-live': 'polite', style: 'text-align:center' }), dots = h('div', { class: 'frames', 'aria-hidden': 'true' });
+      const prog = h('p', { class: 'num', 'aria-live': 'polite', style: 'text-align:center;margin-bottom:4px' }), dots = h('div', { class: 'frames', 'aria-hidden': 'true' });
+      const pos = h('p', { class: 'campos num small' }), legend = h('div', { class: 'flegend', hidden: true },
+        h('span', {}, h('i', { class: 'got' }), 'Read'), h('span', {}, h('i', { class: 'again' }), 'Read before, in view now'), h('span', {}, h('i'), 'Still needed'));
       const mir = h('button', { class: 'btn', type: 'button', 'aria-pressed': 'false', html: btnHTML(ICON.mirror, 'Mirror'), onclick: () => { const on = !video.classList.contains('mirrored'); video.classList.toggle('mirrored', on); mir.setAttribute('aria-pressed', String(on)); } });
-      b.append(h('div', { class: 'camstage' }, video, h('div', { class: 'guide' }), msg), errEl, prog, dots,
+      b.append(h('div', { class: 'camstage' }, video, h('div', { class: 'guide' }), msg), errEl, prog, dots, pos, legend,
         h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.switch, 'Switch camera'), onclick: () => this.start(this.facing === 'environment' ? 'user' : 'environment') }), mir,
           h('span', { class: 'grow' }), h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.image, 'Use images instead'), onclick: () => { LAYERS.back(); setTimeout(() => $('#file-any').click(), 90); } })));
-      this.ui = { video, msg, errEl, prog, dots };
+      this.ui = { video, msg, errEl, prog, dots, pos, legend }; this.lastKey = null; clearTimeout(this.nowT);
       window.LIBS.then(() => this.start(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'environment' : null));
     }, { cls: 'wide', onClose: () => this.stop() });
   },
@@ -1997,9 +2008,19 @@ const CAM = {
     } catch (e) { ui.msg.textContent = ''; ui.errEl.textContent = 'Could not start the camera. Check the camera permission for this page, or use images instead.'; ui.errEl.hidden = false; }
   },
   stop() { this.scanning = false; if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; } if (this.ui) this.ui.video.srcObject = null; },
-  progress() { const s = this.col.last, ui = this.ui; if (!s) return; ui.prog.textContent = s.total > 1 ? `${s.parts.size} of ${s.total} frames read` : '';
+  /** now = the frame the camera is reading this moment (null when none); again = it was already in hand */
+  progress(now = null, again = false) {
+    const s = this.col.last, ui = this.ui; if (!s || !ui) return;
+    clearTimeout(this.nowT); if (now !== null) this.nowT = setTimeout(() => this.progress(null), 1400);   // the ring fades when the camera loses the loop
+    const key = `${s.xid}|${s.parts.size}|${now}|${again}`; if (key === this.lastKey) return; this.lastKey = key;
+    ui.prog.textContent = s.total > 1 ? `${s.parts.size} of ${s.total} frames read` : '';
     if (ui.dots.children.length !== s.total) { ui.dots.textContent = ''; for (let i = 0; i < s.total; i++) ui.dots.append(h('i')); }
-    [...ui.dots.children].forEach((d, i) => d.classList.toggle('got', s.parts.has(i))); },
+    [...ui.dots.children].forEach((d, i) => { d.classList.toggle('got', s.parts.has(i)); d.classList.toggle('now', i === now); d.classList.toggle('again', i === now && again); });
+    ui.legend.hidden = s.total < 2;
+    const missing = []; for (let i = 0; i < s.total && missing.length < 9; i++) if (!s.parts.has(i)) missing.push(i + 1);
+    ui.pos.textContent = s.total < 2 || !missing.length ? '' : [now !== null ? `Seeing frame ${now + 1}${again ? ' (already read)' : ''}.` : 'Waiting for the loop…',
+      missing.length <= 8 ? `Still needed: ${missing.join(', ')}.` : ''].filter(Boolean).join(' ');
+  },
   loop() {
     if (!this.scanning) return;
     requestAnimationFrame(() => {
@@ -2012,7 +2033,8 @@ const CAM = {
         const code = jsQR(this.g.getImageData(0, 0, w, hh).data, w, hh, { inversionAttempts: 'attemptBoth' });
         if (code) {
           const fr = QRF.parse(new Uint8Array(code.binaryData || []));
-          if (fr) { const r = this.col.add(fr); if (r === 'new' || r === 'done') { try { navigator.vibrate && navigator.vibrate(30); } catch (e) { /* ignore */ } SFX.type(); this.progress(); }
+          if (fr) { const r = this.col.add(fr); if (r === 'new' || r === 'done') { try { navigator.vibrate && navigator.vibrate(30); } catch (e) { /* ignore */ } SFX.type(); }
+            this.progress(fr.idx, r === 'dup');
             if (r === 'done') { this.stop(); finishFrames(this.col); return; } }
           else if (code.data && ownLink(code.data)) { const own = ownLink(code.data);
             if (own.scan) this.ui.msg.textContent = 'Opener code seen. Keep pointing at the screen to read the rest.';
