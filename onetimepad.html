@@ -54,6 +54,8 @@
   Letter message ..... "PAD SERIAL POS n LEN n" then five-letter groups
   QR frame ........... "OQ" 0x01 type, transfer id(4), index u16, total u16,
                         chunk   (type 1 = key package, 2 = message text)
+  Links (any camera) . page#scan = opener: starts the scanner (never carries key)
+                       page#m=<base64url text> = one whole message (ciphertext)
 ================================================================================
 -->
 <html lang="en-GB" data-theme="light">
@@ -1385,7 +1387,8 @@ const GLOSS = {
 <p>Digital ciphertext is binary. To paste it into email or chat it is written in Base64 (letters, digits, + and /) between <code>BEGIN</code> and <code>END</code> lines: "armour" that survives copying and line wrapping.</p>`, rel: ['qr', 'ciphertext'] },
   qr: { s: 'set', t: 'QR codes and frames', d: `
 <p>A QR code stores data in a grid of squares with built-in error correction, so a camera can read it even when part of it is smudged. A pad is far too big for one QR code, so this set splits it into numbered <b>frames</b> and shows them one after another. The receiving camera collects them in any order until it has every frame, then checks the whole package against its own check digits.</p>
-<p>Showing a QR code face to face is a good way to [[distribution|hand over]] a pad: nothing travels over a network. Make sure no other camera can see the screen.</p>`, rel: ['distribution', 'armour'] },
+<p>Showing a QR code face to face is a good way to [[distribution|hand over]] a pad: nothing travels over a network. Make sure no other camera can see the screen.</p>
+<p>Every few frames the loop shows an <b>opener code</b>: just this page's web address. Any phone camera offers to open it, and the set then reads the pad frames with its own scanner. The pad itself is never put into a web address, because camera apps, browser history and history sync all keep addresses. A short ciphertext, which is safe to publish, does travel as a link (after the #, which is never sent to the web server) and opens straight into Decipher.</p>`, rel: ['distribution', 'armour'] },
   meter: { s: 'set', t: 'Key meter', d: `<p>The dial on the console shows how much of your sending half of the selected pad is left, from 100 down to 0 per cent. In the red zone, arrange a new pad before you run out.</p>`, rel: ['halves', 'pointer'] },
 
   /* ---------------- safety ---------------- */
@@ -1571,7 +1574,7 @@ function msgActions(text, base) {
   return h('div', { class: 'row' },
     h('button', { class: 'btn solid', type: 'button', html: btnHTML(ICON.copy, 'Copy'), onclick: () => copyText(text, 'Ciphertext') }),
     navigator.share ? h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.share, 'Share'), onclick: () => shareText(text, 'Enciphered message') }) : null,
-    h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.qr, 'QR code'), onclick: () => openQRShow(QRF.make(2, CRYPTO.utf8(text)), 'Message as QR', { base }) }),
+    h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.qr, 'QR code'), onclick: () => openQRShow(QRF.make(2, CRYPTO.utf8(text)), 'Message as QR', { base, msgText: text }) }),
     h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.save, 'Save file'), onclick: () => download(new Blob([text + '\n'], { type: 'text/plain' }), `${base}.txt`) }));
 }
 
@@ -1758,7 +1761,7 @@ function openPad(p) {
       const label = { made: 'Pad made', got: 'Pad received', sent: 'Sent', recv: 'Received' };
       for (const l of [...p.ledger].reverse()) ledger.append(h('li', {}, h('b', { text: label[l.dir] || l.dir }), h('span', {}, timeEl(l.t)),
         l.len ? h('span', { class: 'small muted', style: 'grid-column:1/-1' }, `Positions ${l.start.toLocaleString()}–${(l.start + l.len - 1).toLocaleString()} (${l.len.toLocaleString()} ${KIND[p.kind].units})`, l.burned ? ' · key burned' : ' · key kept') : null,
-        l.text ? h('div', { class: 'row', style: 'grid-column:1/-1;margin:4px 0 0' }, h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.copy, 'Copy'), onclick: () => copyText(l.text, 'Ciphertext') }), h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.qr, 'QR'), onclick: () => openQRShow(QRF.make(2, CRYPTO.utf8(l.text)), 'Message as QR', { base: 'otp-message' }) })) : null));
+        l.text ? h('div', { class: 'row', style: 'grid-column:1/-1;margin:4px 0 0' }, h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.copy, 'Copy'), onclick: () => copyText(l.text, 'Ciphertext') }), h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.qr, 'QR'), onclick: () => openQRShow(QRF.make(2, CRYPTO.utf8(l.text)), 'Message as QR', { base: 'otp-message', msgText: l.text }) })) : null));
       const used = p.ledger.some(l => l.dir === 'sent' || l.dir === 'recv');
       b.append(
         h('label', { class: 'f', for: 'pd-name', text: 'Nickname (only on this device)' }), name,
@@ -1812,28 +1815,62 @@ function openHandover(p) {
   });
 }
 
-/** show QR frames one after another; the other camera collects them in any order */
+/* ---------------- links any camera app can open ----------------
+   Pads never go into a web address: camera apps, browser history and sync keep
+   addresses. So a pad's QR loop carries an OPENER code (just this page + "#scan"),
+   which any phone camera offers to open; the set then reads the pad's frames with
+   its own scanner. Ciphertext is safe to publish, so a short message becomes one
+   link, "#m=" + base64url, that opens straight into Decipher (the part after # is
+   never sent to the web server).                                                */
+const appLink = () => /^https?:$/.test(location.protocol) ? location.origin + location.pathname : null;
+const b64url = b => CRYPTO.b64(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = s => CRYPTO.unb64(s.replace(/-/g, '+').replace(/_/g, '/'));
+/** our own links: {scan:true} for the opener, {msg} for a whole message, else null */
+function ownLink(text) {
+  let u; try { u = new URL(String(text).trim()); } catch (e) { return null; }
+  if (!/onetimepad\.html$/i.test(u.pathname) && !(u.origin === location.origin && u.pathname === location.pathname)) return null;
+  if (u.hash === '#scan') return { scan: true };
+  const m = u.hash.match(/^#m=([A-Za-z0-9_-]+)$/); if (m) { try { return { msg: CRYPTO.unutf8(unb64url(m[1])) }; } catch (e) { return null; } }
+  return null;
+}
+/** what the QR sheet cycles through: data frames, with an opener code every five frames */
+function qrSlides(frames, o) {
+  const link = appLink();
+  if (o.msgText && link) { const u = `${link}#m=${b64url(CRYPTO.utf8(o.msgText))}`; if (u.length <= 1800) return [{ value: u, label: 'Message link: any camera app opens it', n: null, ms: 0 }]; }
+  const data = frames.map((f, i) => ({ value: binStr(f), label: frames.length > 1 ? `Frame ${i + 1} of ${frames.length}` : 'Data frame', n: i, ms: 900 }));
+  if (!link) return data;
+  const opener = { value: `${link}#scan`, label: 'Opener code: any phone camera can open this set', n: null, ms: 1800, opener: true }, out = [];
+  data.forEach((d, i) => { if (i % 5 === 0) out.push(opener); out.push(d); });
+  return out;
+}
+/** show QR codes one after another; the other camera collects the frames in any order */
 function openQRShow(frames, title, o = {}) {
   LAYERS.open(title, (b, layer) => {
     if (typeof QRious === 'undefined') { b.append(h('p', { text: 'The QR library did not load, so codes cannot be shown. Reload the page and try again.' })); return; }
-    let i = 0, play = frames.length > 1, timer = 0, lock = null;
+    const slides = qrSlides(frames, o), many = slides.length > 1, nData = frames.length;
+    let i = 0, play = many, timer = 0, lock = null;
     const cv = h('canvas', { width: '640', height: '640', role: 'img', 'aria-label': 'QR code' });
     const q = new QRious({ element: cv, size: 640, level: 'M', padding: 32, background: '#ffffff', foreground: '#000000', value: 'x' });
-    const label = h('p', { class: 'num', 'aria-live': 'polite', style: 'margin:0' }), dots = h('div', { class: 'frames', 'aria-hidden': 'true' }, frames.map(() => h('i')));
+    const label = h('p', { class: 'num', 'aria-live': 'polite', style: 'margin:0;text-align:center' }), dots = h('div', { class: 'frames', 'aria-hidden': 'true' }, frames.map(() => h('i')));
     const pp = h('button', { class: 'btn', type: 'button' });
-    const show = () => { q.value = binStr(frames[i]); label.textContent = frames.length > 1 ? `Frame ${i + 1} of ${frames.length}` : 'Single frame'; [...dots.children].forEach((d, k) => d.classList.toggle('cur', k === i));
-      pp.innerHTML = btnHTML(play ? ICON.pause : ICON.play, play ? 'Pause' : 'Play'); };
-    const go = d => { i = (i + d + frames.length) % frames.length; show(); };
-    const tick = () => { clearTimeout(timer); if (play && frames.length > 1) timer = setTimeout(() => { go(1); tick(); }, 900); };
+    const show = () => { const sl = slides[i]; q.value = sl.value; label.textContent = sl.label; cv.setAttribute('aria-label', sl.label);
+      [...dots.children].forEach((d, k) => d.classList.toggle('cur', k === sl.n)); pp.innerHTML = btnHTML(play ? ICON.pause : ICON.play, play ? 'Pause' : 'Play'); };
+    const go = d => { i = (i + d + slides.length) % slides.length; show(); };
+    const tick = () => { clearTimeout(timer); if (play && many) timer = setTimeout(() => { go(1); tick(); }, slides[i].ms || 900); };
     pp.onclick = () => { play = !play; show(); tick(); };
-    b.append(h('div', { class: 'qrbox' }, cv, label, frames.length > 1 ? dots : null,
-      frames.length > 1 ? h('div', { class: 'row', style: 'justify-content:center' },
-        h('button', { class: 'btn icon', type: 'button', 'aria-label': 'Previous frame', title: 'Previous (←)', html: ICON.prev, onclick: () => { play = false; go(-1); tick(); } }), pp,
-        h('button', { class: 'btn icon', type: 'button', 'aria-label': 'Next frame', title: 'Next (→)', html: ICON.next, onclick: () => { play = false; go(1); tick(); } })) : null),
+    const keep = [...new Map(slides.map(sl => [sl.value, sl])).values()];   // opener once, then each frame, for saving and printing
+    const hasOpener = slides.some(sl => sl.opener), isLink = !hasOpener && slides.length === 1 && slides[0].n === null;
+    b.append(h('div', { class: 'qrbox' }, cv, label, nData > 1 ? dots : null,
+      many ? h('div', { class: 'row', style: 'justify-content:center' },
+        h('button', { class: 'btn icon', type: 'button', 'aria-label': 'Previous code', title: 'Previous (←)', html: ICON.prev, onclick: () => { play = false; go(-1); tick(); } }), pp,
+        h('button', { class: 'btn icon', type: 'button', 'aria-label': 'Next code', title: 'Next (→)', html: ICON.next, onclick: () => { play = false; go(1); tick(); } })) : null),
       o.keyWarn ? h('p', { class: 'small', style: 'text-align:center' }, 'These codes are the pad itself. Show them only to the other holder’s camera.') : h('p', { class: 'small muted', style: 'text-align:center', text: 'Ciphertext is safe to show to anyone.' }),
+      hasOpener ? h('p', { class: 'small muted', style: 'text-align:center' }, 'No app needed on their side: when the opener code shows, any phone camera offers to open this set, which then reads the rest. The opener holds only this page’s address, never the key.') : null,
+      isLink ? h('p', { class: 'small muted', style: 'text-align:center' }, 'Any phone camera opens this straight into Decipher. The ciphertext rides after the # in the address, which browsers never send to the web server.') : null,
       h('div', { class: 'row', style: 'justify-content:center' },
-        h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.save, frames.length > 1 ? 'Save all as images' : 'Save image'), onclick: async () => { for (let k = 0; k < frames.length; k++) { const blob = await frameBlob(frames[k]); download(blob, `${o.base || 'otp'}-${String(k + 1).padStart(2, '0')}-of-${String(frames.length).padStart(2, '0')}.png`); await sleep(260); } } }),
-        h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.print, 'Print'), onclick: () => printFrames(frames, title) })));
+        h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.save, keep.length > 1 ? 'Save all as images' : 'Save image'), onclick: async () => {
+          let k = 0; for (const sl of keep) { const blob = await frameBlob(sl.value); download(blob, `${o.base || 'otp'}-${sl.opener ? '00-opener' : `${String(++k).padStart(2, '0')}-of-${String(nData).padStart(2, '0')}`}.png`); await sleep(260); } } }),
+        h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.print, 'Print'), onclick: () => printFrames(keep, title) })));
     layer.el.addEventListener('keyup', e => { if (e.key === 'ArrowRight') { play = false; go(1); tick(); } else if (e.key === 'ArrowLeft') { play = false; go(-1); tick(); } });
     show(); tick();
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { lock = l; }).catch(() => { });
@@ -1841,11 +1878,12 @@ function openQRShow(frames, title, o = {}) {
   }, { cls: 'wide' });
   const layer = LAYERS.top(); const prevClose = layer.onClose; layer.onClose = () => { if (layer.body._stop) layer.body._stop(); if (prevClose) prevClose(); };
 }
-function frameCanvas(bytes, size = 900) { const c = h('canvas'); new QRious({ element: c, size, level: 'M', padding: 40, background: '#ffffff', foreground: '#000000', value: binStr(bytes) }); return c; }
-const frameBlob = bytes => new Promise(r => frameCanvas(bytes).toBlob(r, 'image/png'));
-function printFrames(frames, title) {
+/** a QR code for a value string (binary frames are passed as byte strings) */
+function frameCanvas(value, size = 900) { const c = h('canvas'); new QRious({ element: c, size, level: 'M', padding: 40, background: '#ffffff', foreground: '#000000', value }); return c; }
+const frameBlob = value => new Promise(r => frameCanvas(value).toBlob(r, 'image/png'));
+function printFrames(slides, title) {
   const pr = $('#print'); pr.textContent = '';
-  pr.append(h('h1', { text: title, style: 'font:14pt Courier New,monospace' }), h('div', { class: 'pg' }, frames.map((f, k) => h('figure', {}, h('img', { src: frameCanvas(f, 700).toDataURL('image/png'), alt: '' }), h('figcaption', { text: `Frame ${k + 1} of ${frames.length}` })))));
+  pr.append(h('h1', { text: title, style: 'font:14pt Courier New,monospace' }), h('div', { class: 'pg' }, slides.map(sl => h('figure', {}, h('img', { src: frameCanvas(sl.value, 700).toDataURL('image/png'), alt: '' }), h('figcaption', { text: sl.opener ? 'Opener: scan with any phone camera first' : sl.label })))));
   setTimeout(() => { print(); setTimeout(() => { pr.textContent = ''; }, 1000); }, 80);
 }
 
@@ -1854,6 +1892,7 @@ function openReceive() {
   LAYERS.open('Receive a pad', b => {
     const ta = h('textarea', { class: 'code', id: 'rcv-paste', placeholder: '-----BEGIN ONE-TIME PAD KEY-----', spellcheck: 'false', rows: '4' });
     b.append(h('p', { class: 'lede' }, 'The person who made the pad shows it to you as QR frames. Scan them all; the order does not matter. Then compare ', term('fingerprint', 'fingerprints'), ' aloud.'),
+      h('p', { class: 'small muted', text: 'Tip: you do not even need this page open. Point any phone camera at their screen; when the opener code comes round, it offers to open this set and the scanner starts by itself.' }),
       h('div', { class: 'row' },
         h('button', { class: 'btn solid', type: 'button', 'data-autofocus': true, html: btnHTML(ICON.camera, 'Scan with camera'), onclick: () => CAM.open() }),
         h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.open, 'Open file or QR images'), onclick: () => $('#file-any').click() })),
@@ -1862,10 +1901,11 @@ function openReceive() {
   });
 }
 /** is this text something importText can use? */
-function importable(t) { const s = String(t).trim(); if (s.startsWith('{') || s.includes(ARM.key[0])) return true; const m = MSG.parse(s); return !!m && (m.kind === 'bytes' || m.kind === 'letters'); }
+function importable(t) { const s = String(t).trim(); if (ownLink(s)) return true; if (s.startsWith('{') || s.includes(ARM.key[0])) return true; const m = MSG.parse(s); return !!m && (m.kind === 'bytes' || m.kind === 'letters'); }
 /** text from anywhere: a backup or hand-over JSON, a key package, or a message */
 function importText(text) {
-  const s = String(text).trim();
+  const s = String(text).trim(), own = ownLink(s);
+  if (own) { if (own.msg) afterClose(() => RECV.load(own.msg)); else toast('That is an opener code: it only opens this set. Scan the other codes in the loop.'); return; }
   if (s.startsWith('{')) { let d; try { d = JSON.parse(s); } catch (e) { toast('That file is not valid JSON.', 'error'); return; } return importJSON(d); }
   if (s.includes(ARM.key[0])) { const i = s.indexOf(ARM.key[0]) + ARM.key[0].length, j = s.indexOf(ARM.key[1]);
     try { return offerPads([PADS.unpack(CRYPTO.unb64(s.slice(i, j > i ? j : undefined)))], 'pasted text'); } catch (e) { toast(e.message, 'error'); return; } }
@@ -1908,7 +1948,7 @@ async function readQRImages(files) {
   for (const f of files) {
     const code = await decodeImage(f); if (!code) { none++; continue; }
     const fr = QRF.parse(new Uint8Array(code.binaryData || [])); if (fr) { if (col.add(fr) === 'done') { finishFrames(col); return; } continue; }
-    if (code.data) { texts++; importText(code.data); return; }
+    if (code.data) { const own = ownLink(code.data); if (own && own.scan) continue; texts++; importText(code.data); return; }
   }
   const s = col.last; if (s) toast(`Read ${s.parts.size} of ${s.total} frames. Open the missing ones too (you can select several images at once).`, 'error', 8000);
   else if (none) toast('No QR code found in that image. Try a closer crop, or the camera.', 'error');
@@ -1974,6 +2014,9 @@ const CAM = {
           const fr = QRF.parse(new Uint8Array(code.binaryData || []));
           if (fr) { const r = this.col.add(fr); if (r === 'new' || r === 'done') { try { navigator.vibrate && navigator.vibrate(30); } catch (e) { /* ignore */ } SFX.type(); this.progress(); }
             if (r === 'done') { this.stop(); finishFrames(this.col); return; } }
+          else if (code.data && ownLink(code.data)) { const own = ownLink(code.data);
+            if (own.scan) this.ui.msg.textContent = 'Opener code seen. Keep pointing at the screen to read the rest.';
+            else { this.stop(); try { navigator.vibrate && navigator.vibrate(60); } catch (e) { /* ignore */ } afterClose(() => RECV.load(own.msg)); return; } }
           else if (code.data && importable(code.data)) { this.stop(); try { navigator.vibrate && navigator.vibrate(60); } catch (e) { /* ignore */ } importText(code.data); return; }
           else if (code.data) this.ui.msg.textContent = 'That QR code is not a pad or a message for this set.';
         }
@@ -2032,7 +2075,7 @@ function openManual() {
 <h3>1. Make and hand over a pad</h3>
 <ol><li>Pad book → <b>New pad</b>. Choose [[pad|digital or field]] and a size. You hold copy A.</li>
 <li>Meet the other person. Open the pad, press <b>Hand over</b>, then <b>Show QR frames</b>.</li>
-<li>They press <b>Receive</b> → <b>Scan</b> and point their camera at your screen until every frame is read.</li>
+<li>They press <b>Receive</b> → <b>Scan</b> and point their camera at your screen until every frame is read. Or they simply point any phone camera at it: the opener code in the loop offers to open this set, which then scans the rest.</li>
 <li>Read your [[fingerprint|fingerprints]] to each other aloud. They must match.</li></ol>
 <h3>2. Encipher and send</h3>
 <ol><li><b>Encipher</b> mode. Pick the pad, write your message.</li>
@@ -2086,6 +2129,15 @@ function openAbout() {
 }
 
 /** measure, never guess: drop the meter and plate subtitle, then the plate, only when the bar overflows */
+/** opened from a camera app: "#scan" starts the scanner, "#m=" loads a message; the address is then tidied */
+function handleLaunchLink() {
+  if (!location.hash) return;
+  const own = ownLink(location.href);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (!own) return;
+  if (own.scan) { afterClose(() => { VIEW.set('pads'); toast('Opened from a QR code. Starting the camera to read the rest…', 'success', 5000); setTimeout(() => CAM.open(), 500); }); }
+  else afterClose(() => RECV.load(own.msg));
+}
 function fitTop() { const t = $('#top'); t.classList.remove('compact', 'tiny'); const over = () => t.scrollWidth > t.clientWidth + 1; if (over()) t.classList.add('compact'); if (over()) t.classList.add('tiny'); }
 function fitDeck() { const d = $('#deck'); d.classList.remove('compact-keys'); for (const k of $$('.key:not(.big) .lbl', d)) k.hidden = false;
   if (d.scrollWidth > d.clientWidth + 1) for (const k of $$('.key:not(.big) .lbl', d)) k.hidden = true; }
@@ -2131,6 +2183,7 @@ async function boot() {
   await Promise.race([HW.init(), sleep(1800)]);
   document.body.classList.remove('booting'); document.body.classList.add('ready');
   document.fonts && document.fonts.ready.then(() => { fitTop(); fitDeck(); HW.queue(); for (const p of HW.parts.values()) if (p.redraw) p.redraw(); HW.kick(); });
+  handleLaunchLink(); addEventListener('hashchange', handleLaunchLink);
   if (window.crypto && !crypto.getRandomValues) toast('This browser has no secure random source: pads cannot be made here.', 'error', 9000);
 }
 boot();
