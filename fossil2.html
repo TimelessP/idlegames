@@ -1979,7 +1979,7 @@ const DIG = {
     const U = this.U = {
       uField: { value: ft }, uFieldMin: { value: new T.Vector2(this.x0, this.y0) }, uFieldSize: { value: new T.Vector2(FIELD_W, FIELD_H) }, uTexel: { value: new T.Vector2(1 / nx, 1 / ny) }, uCell: { value: new T.Vector2(this.cw, this.ch) },
       uS0: { value: col(site.sand[0]) }, uS1: { value: col(site.sand[1]) }, uS2: { value: col(site.sand[2]) }, uS3: { value: col(site.sand[3]) }, uDepth: { value: this.depthRef || site.depth }, uGrain: { value: FORGE.sandTex },
-      uLens: { value: new T.Vector4(0, 0, 1, 0) }, uBL: { value: col(site.bone[0]).lerp(col('#efe3c8'), .18) }, uBD: { value: col(site.bone[1]).lerp(col('#efe3c8'), .1) }, uMottle: { value: FORGE.boneTex.mottle }, uCrack: { value: FORGE.boneTex.crack },
+      uLens: { value: new T.Vector4(0, 0, 1, 0) }, uLensReach: { value: .6 * (this.depthRef || site.depth) }, uBL: { value: col(site.bone[0]).lerp(col('#efe3c8'), .18) }, uBD: { value: col(site.bone[1]).lerp(col('#efe3c8'), .1) }, uMottle: { value: FORGE.boneTex.mottle }, uCrack: { value: FORGE.boneTex.crack },
       uState: { value: null }, uNB: { value: 1 }, uTS: { value: 1 / (.35 * (this.scale || 1)) }, uBump: { value: .005 * (this.scale || 1) },
     };
     const decl = `uniform sampler2D uField; uniform vec2 uFieldMin; uniform vec2 uFieldSize; uniform vec2 uTexel; uniform vec2 uCell;\n`;
@@ -1993,7 +1993,7 @@ const DIG = {
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vFUv = (position.xy - uFieldMin) / uFieldSize; vec4 fldV = texture2D(uField, vFUv); transformed.z += fldV.r; vWPos = vec3(position.xy, transformed.z);`);
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + decl + `varying vec2 vFUv; varying vec3 vWPos;
-          uniform vec3 uS0; uniform vec3 uS1; uniform vec3 uS2; uniform vec3 uS3; uniform float uDepth; uniform sampler2D uGrain; uniform vec4 uLens;`)
+          uniform vec3 uS0; uniform vec3 uS1; uniform vec3 uS2; uniform vec3 uS3; uniform float uDepth; uniform sampler2D uGrain; uniform vec4 uLens; uniform float uLensReach;`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           vec4 fld = texture2D(uField, vFUv);
           if (fld.a > 0.0005 && fld.r < fld.a - 0.003) discard;
@@ -2011,7 +2011,11 @@ const DIG = {
           sc *= 1.0 - 0.12 * smoothstep(0.55, 1.0, gr.b) * (1.0 - smoothstep(0.85, 1.0, dd));
           sc *= 1.0 - 0.36 * fld.b;
           if (uLens.w > 0.5) { float ld = length(vWPos.xy - uLens.xy) / uLens.z;
-            if (ld < 1.0) { float thin = fld.a > 0.0005 ? 1.0 - smoothstep(0.01, 0.12, fld.r - fld.a) : 0.0; sc = mix(sc, sc * vec3(0.5, 0.45, 0.4), thin * (1.0 - ld * ld) * 0.85); sc *= 1.0 + 0.08 * (1.0 - ld); } }
+            float fw = max(fwidth(ld), 1e-4);
+            if (ld < 1.0) { float k = 1.0 - smoothstep(0.85, 1.0, ld), near = fld.a > 0.0005 ? pow(clamp(1.0 - (fld.r - fld.a) / uLensReach, 0.0, 1.0), 0.8) : 0.0;
+              sc *= 1.0 + 0.14 * k; sc = mix(sc, vec3(0.22, 0.16, 0.11), near * k * 0.85); }
+            float rim = 1.0 - smoothstep(fw * 1.2, fw * 2.4, abs(ld - 1.0));                  // a brass ring about 3 px wide at any zoom
+            sc = mix(sc, vec3(0.2, 0.13, 0.05), (1.0 - smoothstep(fw * 2.4, fw * 3.6, abs(ld - 1.0))) * 0.6); sc = mix(sc, vec3(0.78, 0.6, 0.26), rim); }
           diffuseColor.rgb = sc;`)
         .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.95, 0.5, fld.b);')
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
@@ -2151,7 +2155,15 @@ const DIG = {
     this.sunEl = el; this.dayLight = day; this.shadowDirty = true; R.request();
     if (this.motes) { const sc = new T.Color(this.site.sand[0]).multiplyScalar(.35 + .75 * Math.max(day, lit ? .55 : 0)); this.motes.mat.uniforms.uCol.value.copy(sc); }
   },
-  applyLens(p) { if (!this.U) return; const tool = G && TOOLS[G.tool]; if (p && tool && tool.kind === 'loupe') this.U.uLens.value.set(p[0], p[1], tool.r, 1); else this.U.uLens.value.w = 0; },
+  /** the shallowest hard thing (bone or stone) under a lens at (x, y): its cover of sand, or null */
+  lensProbe(x, y, r) { const { nx, ny, cw, ch, x0, y0, h, top, id } = this, st = Math.max(1, Math.round(r / cw / 14)); let best = 1e9, what = null;
+    const tx0 = Math.max(0, Math.floor((x - r - x0) / cw)), tx1 = Math.min(nx - 1, Math.ceil((x + r - x0) / cw)), ty0 = Math.max(0, Math.floor((y - r - y0) / ch)), ty1 = Math.min(ny - 1, Math.ceil((y + r - y0) / ch));
+    for (let ty = ty0; ty <= ty1; ty += st) for (let tx = tx0; tx <= tx1; tx += st) { const px = x0 + (tx + .5) * cw - x, py = y0 + (ty + .5) * ch - y; if (px * px + py * py > r * r) continue;
+      const t = ty * nx + tx, b = id[t]; if (b === NONE) continue; const c = h[t] - top[t]; if (c < best) { best = c; what = b === PEB ? 'stone' : 'bone'; } }
+    return what ? { cover: Math.max(0, best), what } : null; },
+  applyLens(p) { if (!this.U) return; const tool = G && TOOLS[G.tool]; if (p && tool && tool.kind === 'loupe') this.U.uLens.value.set(p[0], p[1], this.lensR(), 1); else this.U.uLens.value.w = 0; },
+  /** the lens's radius on the ground: its own size, but never smaller than about 45 px on screen */
+  lensR() { const t = TOOLS.loupe; return Math.max(t.r, 45 / Math.max(1e-3, CAM.zoom)); },
   /* ---------------- the tools ---------------- */
   sandAt(x, y) { const tx = clamp(Math.floor((x - this.x0) / this.cw), 0, this.nx - 1), ty = clamp(Math.floor((y - this.y0) / this.ch), 0, this.ny - 1); return this.h[ty * this.nx + tx]; },
   boneAt(x, y) { const tx = Math.floor((x - this.x0) / this.cw), ty = Math.floor((y - this.y0) / this.ch); if (tx < 0 || ty < 0 || tx >= this.nx || ty >= this.ny) return -1; const b = this.id[ty * this.nx + tx]; return b < this.bones.length ? b : -1; },
@@ -2453,7 +2465,7 @@ const DIGIN = {
       this.endTool(false);
     } else if (this.tape && this.tape.id === p.id) { const t = this.tape; this.tape = null; if (!cancelled) GAME.tapeDone(t.a, t.b); DIG.tapeShow(null); }
     else if (this.tap && this.tap.id === p.id) { const t = this.tap; this.tap = null; if (!cancelled && moved < 12) this.tapTool(t.kind, CAM.screenToWorld(p.x, p.y)); }
-    if (p.touch) { DIG.applyLens(null); this.placeReticle(); }
+    if (p.touch) { if (this.tool().kind !== 'loupe') DIG.applyLens(null); this.placeReticle(); }   // a lens stays where the finger left it
     R.request();
   },
   /** what a press does depends on the tool: work while held, stretch a tape, or act on release */
@@ -2469,7 +2481,10 @@ const DIGIN = {
   tapTool(kind, w) {
     if (kind === 'calipers') GAME.caliper(w); else if (kind === 'camera') takePhoto(); else if (kind === 'dowse') GAME.dowse(w);
   },
-  lens(p) { const t = this.tool(); if (t.kind !== 'loupe') return; const s = p ? [p.x, p.y] : this.hover; if (!s) { DIG.applyLens(null); return; } DIG.applyLens(CAM.screenToWorld(s[0], s[1])); R.request(); },
+  lens(p) { const t = this.tool(); if (t.kind !== 'loupe') return; const s = p ? [p.x, p.y] : this.hover; if (!s) { DIG.applyLens(null); return; }
+    const w = CAM.screenToWorld(s[0], s[1]); DIG.applyLens(w); R.request();
+    if (nowMs() - this.roT > 150 && DIG.ready) { const pr = DIG.lensProbe(w[0], w[1], DIG.lensR()), reach = DIG.U ? DIG.U.uLensReach.value : .2, sc = DIG.scale || 1;
+      this.readout(!pr || pr.cover > reach ? 'Hand lens · only sand, as far as the eye can tell' : pr.cover < .004 ? `Hand lens · ${pr.what === 'stone' ? 'a stone' : 'bone'} at the surface` : `Hand lens · ${pr.what === 'stone' ? 'a stone' : 'bone'} about ${fmtLen(pr.cover / sc)} down`); } },
   cancel() {
     for (const id of this.ptrs.keys()) this.ignore.add(id); this.ptrs.clear(); this.pinch = null; this.pan = null; this.keyWork = this.padWork = false;
     if (this.work || this.tape || this.tap) this.endTool(true); DIG.applyLens(null); $('#gl').style.cursor = '';
@@ -2486,7 +2501,7 @@ const DIGIN = {
   placeReticle() {
     const ret = $('#reticle'); if (!ret) return; const t = G ? this.tool() : null, wr = CAM.well;
     let at = null, kbd = false;
-    if (G && DIG.ready && !LAYERS.depth() && t && t.r > 0) {
+    if (G && DIG.ready && !LAYERS.depth() && t && t.r > 0 && t.kind !== 'loupe') {
       if (this.mode === 'key' || this.mode === 'pad') { at = CAM.centre(); kbd = true; }
       else if (this.mode === 'mouse' && this.hover) at = this.hover;
       else if (this.mode === 'touch' && this.work && this.ptrs.get(this.work.id)) { const p = this.ptrs.get(this.work.id); at = [p.x, p.y]; }
@@ -3142,7 +3157,7 @@ const BRUSH_I = S(P('M4 20c3.5 0 5.5-2 5.5-4.5L7.5 13.5C5 13.5 4 16 4 20zM9.5 14
 const toolIcon = id => { const k = TOOLS[id].kind; return k === 'tape' ? ICON.tape : k === 'calipers' ? ICON.list : k === 'camera' ? ICON.camera : k === 'loupe' ? ICON.eye : k === 'dowse' ? ICON.flag : k === 'spray' ? ICON.tea : k === 'blow' ? ICON.sound : BRUSH_I; };
 const ownedTools = () => G ? TOOL_ORDER.filter(t => t === 'hands' || t === 'camera' || G.tools.includes(t)) : [];
 function selectTool(id) {
-  if (!G || !ownedTools().includes(id)) return; if (G.tool !== id) { DIGIN.endTool(true); G.tool = id; AUDIO.sfx('tick'); saveGame(); }
+  if (!G || !ownedTools().includes(id)) return; if (G.tool !== id) { DIGIN.endTool(true); G.tool = id; AUDIO.sfx('tick'); saveGame(); DIG.applyLens(null); DIGIN.lens(); R.request(); }
   for (const s of $$('#tools .slot')) s.setAttribute('aria-pressed', String(s.dataset.tool === id));
   const el = $(`#tools .slot[data-tool="${id}"]`); if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' });
   DIG.applyLens(null); DIGIN.placeReticle(); VIEWS.hint(); DIGIN.readout(TOOLS[id].name); HW.queue();
@@ -3193,7 +3208,7 @@ const VIEWS = {
     const el = $('#hint'); el.textContent = ''; if (!G || !SETTINGS.ui.hints || !G.dig) return;
     const k = TOOLS[G.tool].kind, m = DIGIN.mode, mv = m === 'touch' ? 'two fingers move and zoom' : m === 'key' ? 'arrows move, Space works' : m === 'pad' ? 'left stick moves, A works' : 'right-drag moves, wheel zooms';
     const t = { dig: `Hold to dig down, then drag to clear at that depth; ${mv}.`, clean: `Hold, then drag to lift dust from the bone; ${mv}.`, blow: 'Hold to puff the dust off uncovered bone.', spray: 'Mist the sand to lay the dust.', tape: 'Drag from one end of a bone to the other to measure it.', calipers: 'Tap an uncovered bone for its length and breadth.',
-      camera: 'Frame the find in the window, then tap to photograph it.', loupe: 'Hold the lens over the sand: bone near the surface shows as a shadow.', dowse: 'Tap anywhere, and see what the rod thinks.' }[k];
+      camera: 'Frame the find in the window, then tap to photograph it.', loupe: 'Move the lens over the sand: bone or stone near the surface shows as a shadow, and the note says how deep.', dowse: 'Tap anywhere, and see what the rod thinks.' }[k];
     if (t) el.append(h('span', { text: t }));
   },
 };
