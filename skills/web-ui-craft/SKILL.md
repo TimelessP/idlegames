@@ -66,7 +66,7 @@ Apply all of these by default. They are cheap when designed in and expensive to 
 
 1. **Read the existing app fully** if there is one. List its contract: endpoints, payload shapes and validators, storage keys, URL parameters, IDs. Also list the problems you can see: duplicate rows, lost writes, wasted space, unused settings.
 2. **Plan views around the user's real daily task**, e.g. "check what came and went today". Make that the first screen, with one-tap actions inline, and push everything else one level deeper.
-3. **Structure a single file** with a section index comment at the top (§1 CSS, §2 HTML, §3 state, ...). Use small module objects (`STATE`, `KV`, `VIEW`, `LAYERS`, `SHEETS`, `INPUT`), a tiny DOM builder `h(tag, attrs, ...kids)` that skips `null`, an `ICON` map and an `esc()` helper. Watch out: a plain `Element.append(x, null)` writes the text "null"; only your `h()` filters nulls.
+3. **Structure a single file** with a section index comment at the top (§1 CSS, §2 HTML, §3 state, ...). Use small module objects (`STATE`, `KV`, `VIEW`, `LAYERS`, `SHEETS`, `INPUT`), a tiny DOM builder `h(tag, attrs, ...kids)` that skips `null`, an `ICON` map and an `esc()` helper. Watch out: a plain `Element.append(x, cond ? y : null)` writes the word "null" on the page; only your `h()` filters. This has come back in four apps, so fix it at the container: give the sheet body an `append` (or use a `put(el, ...kids)` helper) with the same filter.
 4. **Build the layer and input layer first** (`references/layers-input.md`), then views, then sheets.
 5. **Test with Playwright** (`references/testing.md`):
    - Mocks: route every endpoint, including slow, hung and failing variants.
@@ -75,6 +75,8 @@ Apply all of these by default. They are cheap when designed in and expensive to 
    - Assert: no horizontal overflow and no page errors.
    - Look: open the screenshots yourself before reporting.
 6. **Deliver** the file with a short report: what changed, compatibility notes, what wasn't tested.
+
+For a game, go on to the skills beside this one: `single-file-game` (file structure, a working starter, a static checker), `game-ui` (menus, 3D controls, notices), `game-audio`, `threejs-procedural`, `game-worlds`, `game-writing`, `game-thumbnails`, `game-testing`.
 
 ## Quick checklist before delivering
 

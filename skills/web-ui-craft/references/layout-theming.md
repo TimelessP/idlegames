@@ -58,6 +58,14 @@ for (const [id, label, icon, long] of [['all','All','','All visits'], ['todo','R
 
 Reuse the same icons as the inline action buttons (tick and cross stamps), so the filter reads as the same visual language.
 
+## Three resets that prevent most layout bugs
+
+```css
+[hidden] { display: none !important; }   /* any class that sets display beats the bare attribute */
+button { flex: none; }                   /* a reset like * { min-width: 0 } lets buttons shrink until the text spills */
+.sheet { display: grid; grid-template-rows: auto minmax(0, 1fr); }   /* a plain 1fr row grows with its content and never scrolls */
+```
+
 ## Toolbars that fit: measure, don't guess
 
 ```css
@@ -210,6 +218,10 @@ function toast(msg, type = 'info', ms = 3200, action = null) {
 const before = clone(STATE.design); STATE.design = clone(DEFAULTS.design); redraw();
 toast('Design reset.', 'info', 8000, { label: 'Undo', fn: () => { STATE.design = before; redraw(); } });
 ```
+- **Time to read:** keep a toast up for about 70 ms per character, with a floor of 3 seconds.
+- **The button keeps its size:** `.toast .act { flex: none; white-space: nowrap; }` and `.toast span { min-width: 0; }`. Otherwise a long message squeezes the button until its label spills out.
+- **Over a sheet:** a toast must not cover the sheet's heading or its Back button. Put it above the sheet when there is room, otherwise at the foot of the screen, and measure again when the sheet changes height (a `ResizeObserver`; a tab change is enough). Measure with `getBoundingClientRect()`, because `offsetTop` ignores transforms.
+- **Keep the last ten in a list** the user can open, for those that went by too quickly. Each one carries its own test of whether it is still true, and is dropped when it isn't. The pattern is in `../game-ui/references/menus.md`, under Notices.
 - **Position per layout:** above the bottom nav on phones; top of the map column on wide screens, clear of legends and controls.
 - **Use:** confirmations and events ("Favourite G-ABCD is nearby (2.1 nm)"), never for errors the user must act on. Those go in place, e.g. a banner with a button: "No airfield area is set. [Draw the area]".
 

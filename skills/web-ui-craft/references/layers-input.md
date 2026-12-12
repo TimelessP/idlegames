@@ -17,10 +17,11 @@ The fix is one small module that owns layers, history and quarantine, plus a rul
 
 ```js
 const LAYERS = {
-  stack: [],
+  stack: [], want: 0, after: null,       // want: how deep we have ASKED to be; history catches up a moment later
   init() {
     // Back (any source) pops history; popstate closes layers down to the depth in the state.
-    addEventListener('popstate', e => { const d = (e.state && e.state.appLayer) || 0; while (this.stack.length > d) this._close(); });
+    addEventListener('popstate', e => { const d = (e.state && e.state.appLayer) || 0; while (this.stack.length > d) this._close();
+      this.want = Math.min(this.want, d); if (!this.stack.length && this.after) { const f = this.after; this.after = null; f(); } });
     // A reload with layer entries still in history: rewind them so Back works normally.
     const st = history.state; if (st && st.appLayer > 0) history.go(-st.appLayer);
 
@@ -59,13 +60,13 @@ const LAYERS = {
     el.append(head, body); document.querySelector('#sheets').append(el);
     const layer = { el, body, at: performance.now(), prev: document.activeElement, onClose: o.onClose, refresh: null,
       title: t => { head.querySelector('h2').textContent = t; } };
-    this.stack.push(layer); history.pushState({ appLayer: this.stack.length }, '');
+    this.stack.push(layer); this.want = this.stack.length; history.pushState({ appLayer: this.want }, '');
     build(body, layer); this.apply();
     requestAnimationFrame(() => { const f = el.querySelector('[data-autofocus]') || head.querySelector('button'); if (f) f.focus({ preventScroll: true }); });
     return layer;
   },
-  back() { if (this.stack.length) history.back(); },                 // always go through history
-  closeAll() { if (this.stack.length) history.go(-this.stack.length); },
+  back() { if (this.want > 0) { this.want--; history.back(); } },    // always go through history; count requests, not layers
+  closeAll(then) { if (!this.want) { if (then) then(); return; } this.after = then || null; const n = this.want; this.want = 0; history.go(-n); },
   _close() { const l = this.stack.pop(); if (!l) return; l.el.remove(); if (l.onClose) l.onClose(); this.apply();
     if (l.prev && document.contains(l.prev)) l.prev.focus({ preventScroll: true }); },
   apply() { const n = this.stack.length; document.querySelector('#sheets').classList.toggle('on', n > 0);
@@ -77,7 +78,8 @@ const LAYERS = {
 Notes:
 
 - **Close through history.** Never remove a layer directly when the user presses Back or `<`. Always call `history.back()` so the history stack and the layer stack can't drift apart. To re-render a sheet in place, give it a `draw()` function and call that, instead of closing and reopening.
-- **Open sheets after a delay** (`setTimeout(fn, 60)`) when the action that opens them also closes others with `closeAll()`, so the popstate events settle first.
+- **Count requests, not layers.** `history.back()` takes effect a moment later. If Back tests `stack.length`, two quick presses (or a double Escape) both see one open layer, and the second one leaves the page. `want` goes down at once.
+- **Open the next sheet from `closeAll(then)`**, when the action that opens it also closes others. Opened at once, it is closed again by the popstate still on its way. The same goes for anything that resolves a promise on close: let history settle first.
 - **Keep state across redraws.** A sheet that redraws on data changes (`layer.refresh`) should keep its scroll position, and skip redrawing while the user is typing in one of its textareas. Pull long-lived children (like a photo carousel) out of the redraw so their state survives.
 - **CSS:** sheets are centred cards on desktop and bottom sheets on phones (`max-width: 760px`). A full-screen variant (`.sheet.viewer`) uses `inset: 0` and no radius. Make the full-screen variant's selector more specific than the phone media query's, so it wins.
 
@@ -143,4 +145,6 @@ INPUT.longPress(r.main, () => { r.longPressed = true; openMenu(); });   // ~500 
 
 - **Walking:** start a walk only from a `click` whose `pointerdown` began on the same world target, after any menus or dialogs have closed. Drop the walk target when a UI layer opens.
 - **Hit areas:** stumps, bushes and similar objects need generous hit shapes. A miss on a small object turns into "walk to the ground behind it", which the user reads as a ghost walk down the screen.
+- **Tap boxes behind the camera:** a large invisible hit shape that is not culled can win a ray or a projected-rectangle test from behind the viewer, and every tap becomes a walk. If walks seem to start by themselves, fuzz a few hundred random taps and log what each one picked.
+- **Judge a tap where it began,** at the pointer-down position, and allow for slow devices: pointer events can be more than 100 ms apart, so a short time limit cuts strokes in half.
 - **Repeated actions:** keep these idempotent (picking up, opening a chest), so a duplicated event can't do double work.
