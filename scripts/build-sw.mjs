@@ -289,6 +289,16 @@ async function ensureFonts() {
     outputDirName: 'figtree',
     licenseTarget: 'figtree-OFL.txt',
   });
+
+  await writeFontFaceSheet({
+    packageName: 'finger-paint',
+    family: 'Finger Paint',
+    weights: [400],
+    filePattern: (weight) => `finger-paint-latin-${weight}-normal.woff2`,
+    cssFileName: 'finger-paint.css',
+    outputDirName: 'finger-paint',
+    licenseTarget: 'finger-paint-OFL.txt',
+  });
 }
 
 await ensureVendorAssets();
