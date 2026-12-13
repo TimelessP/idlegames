@@ -1,6 +1,6 @@
 ---
 name: threejs-procedural
-description: Build good-looking three.js models, textures, lighting and cameras from code, without loading assets, and avoid the faults that waste whole evenings - lathes that are inside out, NaN vertices that erase a mesh, z-fighting, twisted sweeps, sparkling bump maps, hollows that look like hills. Comes with a tested modelling kit and a geometry auditor. Use it whenever you write or debug THREE.js geometry, procedural meshes or textures, LatheGeometry, ExtrudeGeometry, custom BufferGeometry, characters, buildings, terrain or digging, shadows, camera easing or frame rate, or when a model is invisible, hollow, dark, flickering, shows its inside, or has odd spikes or streaks.
+description: Build good-looking three.js models, textures, lighting and cameras from code, without loading assets, and avoid the faults that waste whole evenings - lathes that are inside out, NaN vertices that erase a mesh, z-fighting, twisted sweeps, sparkling bump maps, hollows that look like hills, scanlines from ambient occlusion. Comes with a tested modelling kit, a geometry auditor and a stripe-free ambient occlusion pass. Use it whenever you write or debug THREE.js geometry, procedural meshes or textures, LatheGeometry, ExtrudeGeometry, custom BufferGeometry, characters, buildings, terrain or digging, shadows, ambient occlusion (SSAO) or other passes that read the depth buffer, camera easing or frame rate, or when a model is invisible, hollow, dark, flickering, shows its inside, or has odd spikes or streaks, or the screen shows fine lines or bands.
 ---
 
 # Procedural three.js
@@ -9,6 +9,8 @@ Everything on screen is made at boot from code: no model files, no texture files
 
 - `assets/forge.mjs`: `lathe`, `loft`, `slab`, `frame`, `merge`, `Figure`. Tested: every closed shape passes the audit. Copy what you need.
 - `scripts/audit-geometry.mjs`: `auditGeometry(geo)` and `auditScene(root)` report inward faces (per connected shell), NaN, holes, flipped normals and the bounding size. Runs in Node with three, or in the page through the test hook. **Run it on every new model**; it takes a second, and the faults below are invisible from the angle you happen to look from.
+- `assets/ambient-occlusion.mjs`: `makeAO(T)`, a half-size ambient occlusion pass from the depth buffer, and `AO_BLUR` for the last pass.
+- `scripts/check-ao.mjs`: works out on the CPU whether such a pass draws stripes on a flat floor and wall. `node check-ao.mjs [width height]`, about ten seconds.
 
 ## Winding: which side is the outside
 
@@ -62,6 +64,25 @@ When something looks wrong in a clean, geometric way (a straight edge, a regular
 - One key light with shadow, one hemisphere light, an environment. Add others only for a lamp that is in the scene.
 - Fit the shadow camera to what is visible, and update the map only when something moved (`shadowMap.autoUpdate = false`).
 - Anything that should cast a shadow but not be seen (the player's own body in first person) goes on a layer that only the light's camera has.
+
+## Ambient occlusion, and any pass that reads depth
+
+Soft shade in corners does more for a cave or a room than another lamp. Half size is enough and costs a quarter. It has one trap, and it looks so much like a deliberate scanline effect that a tester praised it before asking to have it removed.
+
+**Fine dark lines over the whole screen: rows on floors, columns on walls.** The centre of a half-size pixel lies exactly on the line between two depth pixels. `NearestFilter` has to round, and rounding goes one way in this row and the other way in the next. The place worked out from the uv and the depth then disagree by a pixel, and a flat floor shades itself. Move to the centre of a depth pixel before every lookup, and use that same uv for the place:
+
+```glsl
+vec3 P(vec2 u) { u = (floor(u / uPx - .5) + .5) * uPx;   // uPx = 1 / size of the DEPTH texture, not of this pass
+  vec4 q = uPInv * vec4(u * 2. - 1., texture2D(tDepth, u).x * 2. - 1., 1.); return q.xyz / q.w; }
+```
+
+- The `- .5` inside `floor` matters. `floor(u / uPx)` and `texelFetch(tDepth, ivec2(u * size), 0)` sit on the same edge and round just as badly.
+- The lines come and go with the window: exactly double shows them, 1905×937 does not. Judge it at 1920×1080 and 2560×1440, never in one odd window. `check-ao.mjs` finds jumps of 12 to 17% between neighbouring rows there, and none once snapped.
+- A flat, open surface must come out at exactly 1. If it doesn't, find out why; more blur or more bias only hides it. The whole picture gets slightly brighter when the stripes go, because they were darkening it by 3 to 5%.
+- Normals from depth: take the *smaller* of the two differences on each axis, or every edge gets a rim.
+- Let the bias grow with distance, drop samples far in front of the surface (no dark halo round a near object), and stop at some distance.
+- Turn the samples by a noise angle per pixel and blur 4×4 afterwards. In the last pass, weaken the shade where the picture is bright, so lamps and lit walls stay clean.
+- Give it a switch in the picture settings. It also answers "what draws these lines?" in one click. If they stay with AO off, look at shadow bias and at other half-size passes that read depth.
 
 ## Camera
 

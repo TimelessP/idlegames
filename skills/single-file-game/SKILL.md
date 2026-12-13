@@ -17,6 +17,7 @@ One HTML file, opened from disk or a server, with no build step of its own. That
 | story, letters, jokes, any text with blanks to fill | `../game-writing/SKILL.md` |
 | the launcher picture | `../game-thumbnails/SKILL.md` |
 | finding out whether it works | `../game-testing/SKILL.md` |
+| a page in the Idle Games repo: head block, parental script, launcher entry | `../idlegames-page/SKILL.md` |
 
 ## Start from the starter
 
@@ -90,7 +91,7 @@ node scripts/check-game.mjs game.html
 
 ## Delivery
 
-- Follow the project's way of listing a game: look at how its neighbours are registered (launcher entry, category, seasonal dates, thumbnail, shared scripts, manifest link), and copy that shape. Check what the build step leaves out.
+- Follow the project's way of listing a game: look at how its neighbours are registered (launcher entry, category, seasonal dates, thumbnail, shared scripts, manifest link), and copy that shape. In Idle Games, `../idlegames-page/SKILL.md` has the full list and a checker. Check what the build step leaves out.
 - Vendor libraries in the project, so the game works offline and doesn't change by itself.
 - Add a few **preview links or a cheat object** (`?today=`, `CHEATS.skip(5)`), documented in the index, for anything behind days of play or a calendar date. The person testing needs them as much as you do.
 - Report what changed, what you ran, and what nobody has tried yet: real phone, real gamepad, real GPU, sound. Don't spoil the plot in the report.
