@@ -1,0 +1,1407 @@
+<!DOCTYPE html>
+<!--
+================================================================================
+ PB-100  -  a simulator of the 1982 Casio pocket computer
+ Authors: Opus 5.5 and Timeless Prototype.   MIT Licence (see LICENSE).
+ Not connected with Casio. Product names belong to their owner.
+================================================================================
+ The goal is that the keys, the display and the BASIC behave as on the real
+ machine, so that listings written for a PB-100 can be typed in (or pasted) and
+ run at the speed they were written for. The PB-100 ROM is not used or included:
+ this is a new interpreter, written from the instruction manual, Casio's game
+ book and published studies of the machine and its relatives.
+
+ KNOWN TO MATCH      number format and 12 digit decimal arithmetic, character
+                     order, step counts, error numbers, scrolling, INPUT / STOP /
+                     PRINT waits, editor, modes, 7.1 ms per empty FOR-NEXT turn
+ BEST ESTIMATES      RAN# sequence, time per statement other than NEXT, scroll
+                     delays, tape times (all in §7: COST, SCROLL, SEED)
+
+ SECTION INDEX  (search for the tag, e.g. "§7")
+  §1  CSS ............ desk, case and keys (placed by §10), sheets, toasts
+  §2  HTML ........... bar, case, paper, sheet and toast hosts
+  §3  UTILITIES ...... h() DOM builder, icons, storage, toast with Undo, files
+  §4  CHARACTERS ..... the 5x7 character set in ROM order, PC look-alikes
+  §5  DECIMAL ........ 12 digit numbers, functions, display format
+  §6  TOKENS ......... keywords, tokenizer, lister, step count
+  §7  MACHINE ........ memory, display model, keys, editor, modes, clock
+  §8  BASIC .......... expressions, statements, commands, listing import
+  §9  LCD ............ canvas: dots with rise and fall time, contrast, symbols
+  §10 CASE ........... key tables, wide and tall layout, pointers, PC keyboard
+  §11 LAYERS ......... history-backed sheets (Back closes the top one)
+  §12 SHEETS ......... programs, accessories (OR-1, FP-12, FA-3), guide, settings
+  §13 SAMPLES ........ original programs to load and study
+  §14 BOOT ........... host hooks, main loop, saving
+ §4-§8 are pure logic without DOM and can be run in Node as they stand.
+
+ STORAGE (localStorage only)
+  pb100-state ........ {v:1, or1, extra, prog:[10 x [[line no, ...codes]]], vars,
+                        dollar, ans, seed, format}   (PB100.save())
+  pb100-prefs ........ {speed, contrast, buzz, printer, tape}
+  pb100-tapes ........ [{kind:'PF'|'AF'|'DF', name, at, prog|progs|dollar+data}]
+  pb100-paper ........ [printed lines, newest last]
+ FILE FORMATS
+  Listing (.txt) ..... "DEFM n", "P0".."P9" headings and numbered lines, as typed
+  Tape (.json) ....... {format:'pb100-tape', v:1, files:[as pb100-tapes]}
+================================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="application-name" content="IdleGames">
+<meta name="theme-color" content="#8fae86">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="A faithful Casio PB-100 pocket computer: type in BASIC listings from 1982 and run them on the same keys, display and clock.">
+<title>PB-100 Pocket Computer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.ico">
+<script src="assets/js/pwa.js" defer></script>
+<style>
+/* ============================================================================
+   §1 CSS
+   ========================================================================== */
+:root { color-scheme: light dark; --desk: #93b189; --desk2: #7d9d75; --onDesk: #15210f; --bar: rgba(255,255,255,.34); --bg: #fbfaf4; --fg: #1d2320; --dim: #56605a; --line: #d4d6cb; --card: #ffffff; --accent: #8d1f35; --onAccent: #fff; --focus: #123d8f; --field: #fff; }
+@media (prefers-color-scheme: dark) { :root { --desk: #26342a; --desk2: #1a251e; --onDesk: #e3ecdf; --bar: rgba(255,255,255,.08); --bg: #1b211d; --fg: #e8ece4; --dim: #a7b2a8; --line: #3a443c; --card: #242c26; --accent: #f0a3b0; --onAccent: #2a0a10; --focus: #a9c8ff; --field: #151a17; } }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--fg); background: linear-gradient(var(--desk), var(--desk2)) fixed; overflow: hidden; touch-action: manipulation; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.i { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#app { height: 100%; height: 100dvh; display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* bar */
+#bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px; color: var(--onDesk); flex: none; }
+#bar .sp { flex: 1; }
+#bar .tool { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 48px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: inherit; text-decoration: none; font-weight: 600; cursor: pointer; }
+#bar .tool:hover { background: var(--bar); }
+#bar .tool:active { background: var(--bar); transform: translateY(1px); }
+@media (max-width: 640px) { #bar .tool { padding: 0 8px; flex: 1; } #bar .tool span { display: none; } #bar .sp { display: none; } }
+/* desk */
+#desk { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; position: relative; overflow: hidden; }
+/* the case: every child is placed in case units, --k is pixels per unit (§10) */
+#pb { position: relative; flex: none; width: calc(var(--W) * var(--k) * 1px); height: calc(var(--H) * var(--k) * 1px); --k: 1; font-family: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#pb .at { position: absolute; left: calc(var(--x) * var(--k) * 1px); top: calc(var(--y) * var(--k) * 1px); width: calc(var(--w) * var(--k) * 1px); height: calc(var(--h) * var(--k) * 1px); }
+#pb .body { inset: 0; position: absolute; border-radius: calc(13px * var(--k)); border: calc(5px * var(--k)) solid #3a3c40; border-bottom-width: calc(9px * var(--k));
+  background: repeating-linear-gradient(90deg, rgba(255,255,255,.10) 0 1px, rgba(0,0,0,.018) 1px 2px, transparent 2px 4px), linear-gradient(#f1f1ef, #dcddde 55%, #cfd0d2);
+  box-shadow: inset 0 calc(3px * var(--k)) 0 #fff, 0 calc(6px * var(--k)) calc(6px * var(--k)) rgba(0,0,0,.30), 0 calc(26px * var(--k)) calc(44px * var(--k)) rgba(0,0,0,.34); }
+#pb .plug { background: linear-gradient(#55585d, #24262a); border-radius: calc(5px * var(--k)) calc(5px * var(--k)) 0 0; }
+#pb .bezel { background: linear-gradient(#aeafb3, #bcbdc1); }
+#pb .window { background: linear-gradient(#1a1c21, #2c2f36); border-radius: calc(9px * var(--k)); box-shadow: inset 0 calc(5px * var(--k)) calc(8px * var(--k)) rgba(0,0,0,.75), 0 calc(1.5px * var(--k)) 0 rgba(255,255,255,.5); }
+#pb .glass { border-radius: calc(13px * var(--k)); overflow: hidden; background: linear-gradient(#b9c3b5, #cfd8ca 22%, #d3dbcd); box-shadow: inset 0 calc(7px * var(--k)) calc(9px * var(--k)) rgba(20,28,20,.42), inset 0 0 calc(5px * var(--k)) rgba(20,28,20,.3); }
+#pb .glass canvas { display: block; width: 100%; height: 100%; }
+#pb .modes { display: grid; grid-template-columns: 33.6% 33.6% 32.8%; grid-template-rows: repeat(4, 1fr); border: calc(2px * var(--k)) solid #e8e9ea; color: #eef0f1; font-weight: 700; font-size: calc(var(--fs) * var(--k) * 1px); line-height: 1; }
+#pb .modes div { display: flex; align-items: center; border: calc(1px * var(--k)) solid #e8e9ea; overflow: hidden; white-space: nowrap; }
+#pb .modes b { align-self: stretch; display: grid; place-items: center; width: 1.25em; border-right: calc(2px * var(--k)) solid #e8e9ea; font-weight: 700; }
+#pb .modes span { flex: 1; text-align: center; }
+#pb .modes .bars { background: repeating-linear-gradient(#e8e9ea 0 calc(2px * var(--k)), transparent 0 calc(7px * var(--k))); }
+#pb .beige { background: #e6d6c6; border: calc(1.5px * var(--k)) solid #55565a; border-right: 0; }
+#pb .blue { background: #aab4d2; border: calc(1.5px * var(--k)) solid #55565a; border-left: 0; }
+#pb .rule { background: #55575c; } #pb .wrule { background: rgba(255,255,255,.85); }
+#pb .ink { display: flex; align-items: center; white-space: nowrap; line-height: 1; color: #24262a; font-size: calc(var(--fs) * var(--k) * 1px); }
+#pb .r { justify-content: flex-end; } #pb .m { justify-content: center; } #pb .red { color: #b1253b; }
+#pb .casio { font-weight: 900; letter-spacing: .01em; -webkit-text-stroke: calc(1.1px * var(--k)) #1b1c1f; color: #1b1c1f; transform: scaleX(1.12); transform-origin: right; }
+/* keys: the button is the whole cell (a big target), the cap is what you see */
+#pb .key { position: absolute; padding: 0; border: 0; background: none; cursor: pointer; left: calc((var(--x) - var(--cw) / 2) * var(--k) * 1px); top: calc((var(--y) - var(--ch) / 2) * var(--k) * 1px); width: calc(var(--cw) * var(--k) * 1px); height: calc(var(--ch) * var(--k) * 1px); touch-action: none; outline: none; }
+#pb .key > * { position: absolute; pointer-events: none; left: 50%; transform: translateX(-50%); white-space: nowrap; line-height: 1; }
+#pb .up, #pb .dn { font-size: calc(var(--ls) * var(--k) * 1px); color: #b1253b; }
+#pb .up { bottom: calc(50% + (var(--h) / 2 + 5) * var(--k) * 1px); } #pb .dn { top: calc(50% + (var(--h) / 2 + 8) * var(--k) * 1px); color: #a35c14; }
+#pb .up.blk { color: #24262a; } #pb .nar { transform: translateX(-50%) scaleX(.88); }
+#pb .cap { --d: 3; top: calc(50% - var(--h) / 2 * var(--k) * 1px); width: calc(var(--w) * var(--k) * 1px); height: calc(var(--h) * var(--k) * 1px); display: grid; place-items: center; font-weight: 700; font-size: calc(var(--fs) * var(--k) * 1px); border-radius: calc(5px * var(--k)); color: #17181b; background: linear-gradient(#cfd1d2, #b4b6b8 70%, #a3a5a8);
+  box-shadow: 0 0 0 calc(2.5px * var(--k)) #43454a, inset 0 calc(2px * var(--k)) 0 rgba(255,255,255,.75), inset 0 calc(-3px * var(--k)) 0 rgba(0,0,0,.22), 0 calc(5px * var(--k)) 0 calc(2px * var(--k)) #2b2d31, 0 calc(9px * var(--k)) calc(7px * var(--k)) rgba(0,0,0,.35); }
+#pb .dark .cap { color: #f4f4f2; background: linear-gradient(#45474c, #313338 60%, #26282c); box-shadow: 0 0 0 calc(2.5px * var(--k)) #131417, inset 0 calc(2px * var(--k)) 0 rgba(255,255,255,.28), inset 0 calc(-4px * var(--k)) 0 rgba(0,0,0,.35), 0 calc(6px * var(--k)) 0 calc(2px * var(--k)) #0c0d0f, 0 calc(11px * var(--k)) calc(8px * var(--k)) rgba(0,0,0,.4); }
+#pb .orange .cap { color: #fff; background: linear-gradient(#f2785a, #e4573a 60%, #cf4529); }
+#pb .dark .cap svg { height: 54%; }
+#pb .cap svg { width: 62%; height: 72%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+#pb .key.down .cap { transform: translateX(-50%) translateY(calc(4px * var(--k))); box-shadow: 0 0 0 calc(2.5px * var(--k)) #1c1d20, inset 0 calc(3px * var(--k)) calc(4px * var(--k)) rgba(0,0,0,.35), 0 calc(1px * var(--k)) 0 calc(2px * var(--k)) #17181b; }
+#pb .key:focus-visible .cap { outline: 3px solid var(--focus); outline-offset: 3px; }
+/* power switch and contrast wheel */
+#pb .power { padding: 0; border: 0; cursor: pointer; border-radius: calc(5px * var(--k)); background: linear-gradient(#0e0f11, #24262a); box-shadow: inset 0 calc(4px * var(--k)) calc(6px * var(--k)) #000, 0 calc(1.5px * var(--k)) 0 rgba(255,255,255,.6); }
+#pb .power::before { content: ""; position: absolute; inset: calc(-22px * var(--k)) calc(-30px * var(--k)); }
+#pb .power i { position: absolute; top: 6%; bottom: 6%; width: 50%; left: 2%; border-radius: calc(4px * var(--k)); background: repeating-linear-gradient(90deg, #5b5e64 0 calc(3px * var(--k)), #25272b 0 calc(7px * var(--k))); box-shadow: inset 0 calc(2px * var(--k)) 0 rgba(255,255,255,.3), 0 calc(2px * var(--k)) calc(3px * var(--k)) #000; transition: left .12s; }
+#pb .power[aria-checked="true"] i { left: 48%; }
+#pb .wheel { cursor: ns-resize; touch-action: none; border-radius: 0 calc(8px * var(--k)) calc(8px * var(--k)) 0; background: repeating-linear-gradient(#6d7076 0 calc(4px * var(--k)), #23252a 0 calc(8px * var(--k))); background-position-y: calc(var(--c) * 60px); box-shadow: inset 0 calc(10px * var(--k)) calc(9px * var(--k)) rgba(0,0,0,.5), inset 0 calc(-10px * var(--k)) calc(9px * var(--k)) rgba(0,0,0,.65); }
+#pb .wheel::before { content: ""; position: absolute; inset: calc(-26px * var(--k)) -12px calc(-26px * var(--k)) -14px; }
+@media (prefers-reduced-motion: reduce) { #pb .power i { transition: none; } }
+/* printer paper on the desk */
+#paper { flex: none; width: min(340px, 90vw); height: 128px; overflow: auto; overscroll-behavior: contain; padding: 12px 16px; color: #28303f; background: linear-gradient(#e9e8e2, #f7f6f1 14px); border-radius: 2px; box-shadow: 0 -5px 0 #2c2e33, 0 8px 18px rgba(0,0,0,.35); }
+.roll { font: 600 17px/1.3 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace; white-space: pre; margin: 0; }
+/* sheets */
+#sheets { position: fixed; inset: 0; z-index: 20; display: none; } #sheets.on { display: block; }
+.backdrop { position: absolute; inset: 0; background: rgba(8,14,10,.5); }
+.sheet { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(720px, 94vw); max-height: min(88dvh, 900px); display: flex; flex-direction: column; background: var(--bg); color: var(--fg); border-radius: 16px; box-shadow: 0 24px 70px rgba(0,0,0,.45); overflow: hidden; }
+.s-head { display: flex; align-items: center; gap: 6px; padding: 8px 14px 8px 8px; border-bottom: 1px solid var(--line); flex: none; } .s-head h2 { margin: 0; font-size: 21px; }
+.s-body { padding: 16px 20px calc(24px + env(safe-area-inset-bottom)); overflow: auto; overscroll-behavior: contain; }
+@media (max-width: 640px) { .sheet { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: auto; max-height: 94dvh; border-radius: 16px 16px 0 0; } .s-body { padding: 14px 16px calc(24px + env(safe-area-inset-bottom)); } }
+.s-body h3 { margin: 24px 0 6px; font-size: 18px; } .s-body h3:first-child { margin-top: 0; } .s-body p { margin: 0 0 12px; max-width: 66ch; } .dim { color: var(--dim); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); color: var(--fg); font-weight: 600; cursor: pointer; }
+.btn:hover { border-color: var(--dim); } .btn:active { transform: translateY(1px); } .btn.main { background: var(--accent); border-color: var(--accent); color: var(--onAccent); } .btn.ghost { background: none; border-color: transparent; } .btn.icon { width: 48px; padding: 0; } .btn[disabled] { opacity: .5; cursor: default; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+.list { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card); } .list li { display: flex; align-items: center; border-top: 1px solid var(--line); } .list li:first-child { border-top: 0; }
+.list .go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 14px; border: 0; background: none; text-align: left; cursor: pointer; } .list .go:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); } .list .go:focus-visible { outline-offset: -3px; }
+.list .tag { flex: none; min-width: 2.3em; font-weight: 700; font-variant-numeric: tabular-nums; } .list .tx { flex: 1; min-width: 0; } .list .tx small { display: block; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; } .list .num { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sw { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 56px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); text-align: left; cursor: pointer; margin: 0 0 10px; } .sw .tx { flex: 1; } .sw small { display: block; color: var(--dim); font-size: 15px; }
+.sw .tr { flex: none; width: 52px; height: 30px; border-radius: 15px; background: var(--dim); position: relative; } .sw .tr::after { content: ""; position: absolute; top: 4px; left: 4px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left .12s; } .sw[aria-checked="true"] .tr { background: var(--accent); } .sw[aria-checked="true"] .tr::after { left: 26px; background: var(--onAccent); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card); } .seg button { min-height: 48px; padding: 0 16px; border: 0; border-left: 1px solid var(--line); background: none; cursor: pointer; font-weight: 600; } .seg button:first-child { border-left: 0; } .seg button[aria-pressed="true"] { background: var(--accent); color: var(--onAccent); } .seg button:focus-visible { outline-offset: -3px; }
+textarea.code { display: block; width: 100%; min-height: 260px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); color: var(--fg); font: 17px/1.45 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace; resize: vertical; white-space: pre; overflow: auto; }
+input[type="range"] { width: min(420px, 100%); height: 48px; accent-color: var(--accent); }
+.bad { margin: 0 0 12px; padding: 10px 14px; border-left: 4px solid var(--accent); background: var(--card); } .bad div { margin: 2px 0; }
+.sheet .roll { color: #28303f; background: #f7f6f1; border-radius: 6px; padding: 12px 16px; max-height: 300px; overflow: auto; border: 1px solid var(--line); }
+table.t { border-collapse: collapse; width: 100%; margin: 0 0 14px; } .t th, .t td { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-top: 1px solid var(--line); } .t th { font-weight: 600; white-space: nowrap; } .t td:last-child { padding-right: 0; }
+.s-body code, kbd { font: 600 .94em ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace; } kbd { padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; background: var(--card); white-space: nowrap; }
+pre.eg { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); font: 16px/1.5 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace; overflow: auto; }
+#toasts { position: fixed; z-index: 40; left: 0; right: 0; bottom: calc(16px + env(safe-area-inset-bottom)); display: grid; justify-items: center; gap: 8px; pointer-events: none; }
+.toast { display: flex; align-items: center; gap: 14px; max-width: 92vw; padding: 8px 8px 8px 18px; min-height: 52px; border-radius: 13px; background: #10150f; color: #f3f6ef; box-shadow: 0 8px 26px rgba(0,0,0,.4); pointer-events: auto; } .toast button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 9px; background: #3b4a39; color: #fff; font-weight: 700; cursor: pointer; } .toast:not(:has(button)) { padding-right: 18px; }
+</style>
+</head>
+<body>
+<!-- ============================================================================
+     §2 HTML
+     ======================================================================== -->
+<div id="app">
+  <h1 class="sr">PB-100 pocket computer simulator</h1>
+  <nav id="bar" aria-label="Page">
+    <a class="tool" id="games" href="index.html" aria-label="Back to Games"></a>
+    <div class="sp"></div>
+    <button class="tool" type="button" id="bProg" aria-label="Programs"></button>
+    <button class="tool" type="button" id="bAcc" aria-label="Accessories"></button>
+    <button class="tool" type="button" id="bHelp" aria-label="Guide"></button>
+    <button class="tool" type="button" id="bSet" aria-label="Settings"></button>
+  </nav>
+  <main id="desk">
+    <div id="pb" role="group" aria-label="PB-100 pocket computer"></div>
+    <div id="paper" tabindex="0" role="log" aria-label="Printer paper" hidden><pre class="roll"></pre></div>
+  </main>
+  <div id="say" class="sr" aria-live="polite"></div>
+</div>
+<div id="sheets"><div class="backdrop"></div></div>
+<div id="toasts" role="status"></div>
+
+<script type="module">
+// =============================================================================
+// §3 UTILITIES
+// =============================================================================
+const $ = (s, r = document) => r.querySelector(s);
+/** h(tag, attrs, ...kids): null and false are skipped, in attributes and children */
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const k in attrs) { const v = attrs[k]; if (v == null || v === false) continue;
+    if (k === 'class') el.className = v; else if (k === 'text') el.textContent = v; else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v === true ? '' : v); }
+  for (const x of kids.flat()) if (x != null && x !== false) el.append(x);
+  return el;
+}
+const svg = d => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${d}"/></svg>`;
+const ICON = { back: svg('M15 5l-7 7 7 7'), prog: svg('M5 4h14v16H5zM9 9h6M9 13h6M9 17h3'), acc: svg('M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3'), help: svg('M4 5c3-1 6-1 8 1 2-2 5-2 8-1v13c-3-1-6-1-8 1-2-2-5-2-8-1zM12 6v13'),
+  set: svg('M4 7h9M17 7h3M4 17h3M11 17h9M13 4.5v5M7 14.5v5'), bin: svg('M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13') };
+/** localStorage with the app's prefix; private mode or a full disk must not stop the machine */
+const STORE = {
+  get(k, d) { try { const s = localStorage.getItem('pb100-' + k); return s ? JSON.parse(s) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('pb100-' + k, JSON.stringify(v)); } catch { if (!this.warned) { this.warned = true; toast('This browser is not letting the page save. Export your programs to keep them.'); } } },
+};
+function toast(text, undo) {
+  const el = h('div', { class: 'toast' }, h('span', { text }), undo && h('button', { type: 'button', text: 'Undo', onclick: () => { el.remove(); undo(); } }));
+  const box = $('#toasts'); while (box.children.length > 1) box.firstChild.remove();
+  box.append(el); setTimeout(() => el.remove(), undo ? 9000 : 4500);
+}
+function saveFile(name, text, type) { const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+function pickFile(accept, then) { const i = h('input', { type: 'file', accept }); i.addEventListener('change', async () => { if (i.files[0]) then(await i.files[0].text(), i.files[0].name); }); i.click(); }
+async function copy(text) { try { await navigator.clipboard.writeText(text); toast('Copied.'); } catch { toast('The browser did not allow copying.'); } }
+
+// =============================================================================
+// §4 CHARACTERS
+// =============================================================================
+// One JS character per PB-100 character, in ROM order: string comparison in BASIC uses this order.
+// 'ᴇ' is the exponent mark typed with the [EXP] key and 'ₑ' the single character "exponent minus".
+const NUL = '';
+const CHARS = ' +-*/↑!"#$>≥=≤<≠' + '0123456789.π)(ₑᴇ' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' + NUL.repeat(6)
+  + 'abcdefghijklmnopqrstuvwxyz' + NUL.repeat(2) + '?,;:' + '○Σ°△@×÷♠←♥♦♣μΩ↓→' + '%¥□[&_\'·]■';
+const CODE = new Map([...CHARS].map((c, i) => [c, i]).filter(([c]) => c !== NUL));
+/** ROM dot patterns, 7 rows per character, one base-32 digit (5 dots, left = 16) per row, codes 00-79 */
+const FONT = '0000000044v440000v00004lel4001248g04el44444444404aaa0000aavavaa4fke5u48421248g842v0v00v0v001248v0v248g84208v4v20ehjlphe4c4444eeh1248vv2421he26aiv22vgu11he68guhhev124444ehhehheehhf12c00000cc00vaaaj8422248248884270sgsgs00ugsguehhvhhhuhhuhhuehggghesihhhisvgguggvvggugggehgnhhfhhhvhhhe44444e72222ichikokihggggggvhrllhhhhhpljhhehhhhheuhhugggehhhliduhhukihfgge11uv444444hhhhhhehhhhha4hhhllrhhha4ahhhha4444v1248gv00000000000000000000000000000000000000000000e1fhfggmphhe00egghe11djhhf00ehvge254e44400fhf1eggmphhh40c444e20222ic889aca9c44444e00qllll00mphhh00ehhhe00uhugg00fhf1100bc88800fge1u04e445200hhhjd00hhha400hhlla00p64cj00h964o00v248v00000000000000eh124040000c480cc0c480cc0cc00ehhhe0vh848hvciic000004av00eh1dlle0ha4ah0040v0404evvl4e048v8400avve4004eve40e4vv44e00iitggehhhaar4444le4042v240op248j3hav4v440vhhhv0e88888ecik8lid000000vc480000000cc00e22222evvvvvvv';
+const DOTS = [...CHARS].map((c, i) => [...FONT.slice(i * 7, i * 7 + 7)].map(d => parseInt(d, 32)));
+/** characters a PC keyboard or a pasted listing may use for the PB-100's own */
+const ALIAS = { '^': '↑', '↑': '↑', '−': '-', '–': '-', '•': '·', '‘': "'", '’': "'", '“': '"', '”': '"', 'µ': 'μ', 'Ω': 'Ω', '△': '△', ' ': ' ', '\t': ' ' };
+
+/** BASIC error: n is the PB-100 error number, bare = shown without the program area and line */
+class Err extends Error { constructor(n, bare = false) { super('ERR' + n); this.n = n; this.bare = bare; } }
+
+// =============================================================================
+// §5 DECIMAL
+// =============================================================================
+// A number is {s, m, e}: sign -1/0/1, a 12 digit integer mantissa and an exponent, worth s * m * 10^(e-11).
+// The PB-100 works in decimal with 12 digits, shows 10, and pulls results that end in 0001-0009 or 9950-9999
+// to the near round value. That is why 1/3*3 gives 1 on it and why this page cannot simply use JS numbers.
+const P11 = 1e11, P12 = 1e12, ZERO = Object.freeze({ s: 0, m: 0, e: 0 });
+/** any whole m >= 0 below 2^53 becomes a normal number (digits past the 12th are cut off) */
+function mk(s, m, e) {
+  if (!m) return ZERO;
+  while (m >= P12) { m = Math.trunc(m / 10); e++; }
+  while (m < P11) { m *= 10; e--; }
+  if (e > 99) throw new Err(3);
+  return e < -99 ? ZERO : { s, m, e };
+}
+/** the near-round correction applied after + - * / ↑ and the transcendental functions */
+function snap(n) { const t = n.m % 10000;
+  return t && t <= 9 ? mk(n.s, n.m - t, n.e) : t >= 9950 ? mk(n.s, n.m + 10000 - t, n.e) : n; }
+function toNum(n) { return n.s ? n.s * Number(n.m + 'e' + (n.e - 11)) : 0; }
+function fromNum(x) {
+  if (x === 0) return ZERO;
+  if (!Number.isFinite(x)) throw new Err(3);
+  const [d, e] = Math.abs(x).toExponential(11).split('e');
+  return mk(Math.sign(x), Number(d.replace('.', '')), Number(e));
+}
+const int = k => fromNum(k);                                   // small whole JS number -> decimal
+const neg = a => a.s ? { s: -a.s, m: a.m, e: a.e } : a;
+function add(a, b) {
+  if (!a.s) return b; if (!b.s) return a;
+  if (a.e < b.e) [a, b] = [b, a];
+  const d = a.e - b.e; if (d > 14) return a;
+  const r = a.s * a.m * 1000 + b.s * Math.trunc(b.m * 1000 / 10 ** d);      // three guard digits, all below 2^53
+  return r ? snap(mk(Math.sign(r), Math.abs(r), a.e - 3)) : ZERO;
+}
+const sub = (a, b) => add(a, neg(b));
+const mul = (a, b) => a.s && b.s ? snap(mk(a.s * b.s, Number(BigInt(a.m) * BigInt(b.m) / 100000000000n), a.e + b.e)) : ZERO;
+function div(a, b) {
+  if (!b.s) throw new Err(3);
+  return a.s ? snap(mk(a.s * b.s, Number(BigInt(a.m) * 1000000000000n / BigInt(b.m)), a.e - b.e - 1)) : ZERO;
+}
+function cmp(a, b) { if (a.s !== b.s) return a.s < b.s ? -1 : 1; if (!a.s) return 0;
+  const k = a.e !== b.e ? (a.e < b.e ? -1 : 1) : a.m < b.m ? -1 : a.m > b.m ? 1 : 0; return k * a.s; }
+/** digits of m that lie behind the decimal point, as a remainder of m */
+const fracPart = n => n.e < 0 ? n.m : n.e >= 11 ? 0 : n.m % 10 ** (11 - n.e);
+/** INT: the largest whole number that is not above n (so INT -1.5 is -2) */
+function floor(n) {
+  if (!n.s) return n;
+  if (n.e < 0) return n.s > 0 ? ZERO : int(-1);
+  const f = fracPart(n); if (!f) return n;
+  return mk(n.s, n.m - f + (n.s < 0 ? 10 ** (11 - n.e) : 0), n.e);
+}
+const frac = n => { const f = fracPart(n); return f ? mk(n.s, f, n.e) : ZERO; };
+/** RND(x,y): rounds away the digit at 10^y */
+function round(n, y) {
+  if (!n.s) return n;
+  const k = y + 1 - (n.e - 11);                                // how many mantissa digits go
+  if (k <= 0) return n; if (k > 12) return ZERO;
+  const p = 10 ** k, m = n.m + p / 2;
+  return mk(n.s, m - m % p, n.e);
+}
+/** whole JS number of a decimal, fraction cut off */
+const toInt = n => Math.trunc(toNum(n));
+const PI = Object.freeze({ s: 1, m: 314159265359, e: 0 });
+
+/** angle in quarter turns, when it is exactly that many; else null */
+function quarter(x, angle) { const q = angle === 'RAD' ? x / (Math.PI / 2) : x / (angle === 'GRA' ? 100 : 90), r = Math.round(q);
+  return Math.abs(q - r) < (angle === 'RAD' ? 2e-11 * Math.max(1, Math.abs(q)) : 1e-13) ? ((r % 4) + 4) % 4 : null; }
+const TURN = { DEG: 360, RAD: 2 * Math.PI, GRA: 400 }, TRIGMAX = { DEG: 1440, RAD: 8 * Math.PI, GRA: 1600 };
+function trig(fn, n, angle) {
+  const x = toNum(n); if (Math.abs(x) >= TRIGMAX[angle]) throw new Err(3);
+  const q = quarter(x, angle);
+  if (q !== null) { const s = [0, 1, 0, -1][q], c = [1, 0, -1, 0][q];
+    if (fn === 'TAN') { if (!c) throw new Err(3); return ZERO; }
+    return int(fn === 'SIN' ? s : c); }
+  const r = angle === 'RAD' ? x : (x % TURN[angle]) / TURN[angle] * 2 * Math.PI;
+  return snap(fromNum(fn === 'SIN' ? Math.sin(r) : fn === 'COS' ? Math.cos(r) : Math.tan(r)));
+}
+function arc(fn, n, angle) {
+  const x = toNum(n); if (fn !== 'ATN' && Math.abs(x) > 1) throw new Err(3);
+  const r = fn === 'ASN' ? Math.asin(x) : fn === 'ACS' ? Math.acos(x) : Math.atan(x);
+  return snap(fromNum(r / (2 * Math.PI) * TURN[angle]));
+}
+function power(a, b) {
+  const x = toNum(a), y = toNum(b);
+  if (!b.s) { if (!a.s) throw new Err(3); return int(1); }
+  if (!a.s) { if (y < 0) throw new Err(3); return ZERO; }
+  if (x < 0 && (fracPart(b) || y < 0)) throw new Err(3);       // a negative base needs a natural exponent
+  const lg = Math.log10(Math.abs(x)) * y; if (lg >= 100) throw new Err(3); if (lg < -99) return ZERO;
+  const odd = b.e < 12 && Math.abs(y) % 2 === 1;
+  return snap(fromNum((x < 0 && odd ? -1 : 1) * Math.pow(Math.abs(x), y)));
+}
+/** number -> display text. set: {k:'N'|'E'|'F', n} from the SET command */
+function fmt(n, set = { k: 'N', n: 0 }) {
+  const sign = n.s < 0 ? '-' : '', lost = n.s < 0 ? 1 : 0;
+  const cut = (n, digits) => { const p = 10 ** (12 - digits), m = n.m + p / 2; return mk(1, m - m % p, n.e); };   // round to so many digits
+  const sci = (a, digits, strip) => { let d = String(a.m).slice(0, 10); if (strip) d = d.replace(/0+$/, '') || '0';
+    d = d.slice(0, digits); if (!strip) d = d.padEnd(digits, '0');
+    const e = String(Math.abs(a.e)).padStart(2, '0'); return sign + d[0] + (d.length > 1 ? '.' + d.slice(1) : '') + (a.e < 0 ? 'ₑ' : 'ᴇ') + e; };
+  if (set.k === 'E') { const d = Math.min(set.n || 8, 8 - lost); return n.s ? sci(cut(n, d), d, false) : sci({ m: 0, e: 0 }, 1, true).replace(/^0/, d > 1 ? '0.' + '0'.repeat(d - 1) : '0'); }
+  if (set.k === 'F') {
+    if (!n.s || n.e < 10) {
+      const whole = Math.max(1, n.e + 1), places = Math.min(set.n, 10 - whole - (n.e < 0 ? lost : 0));
+      const r = n.s ? round({ s: 1, m: n.m, e: n.e }, -places - 1) : ZERO;
+      if (r.e < 10) { const d = r.s ? (r.e < 0 ? '0'.repeat(-r.e) + r.m : String(r.m)) : '0', w = Math.max(1, r.e + 1);
+        return (r.s ? sign : '') + (d + '0'.repeat(20)).slice(0, w) + (places > 0 ? '.' + (d + '0'.repeat(20)).slice(w, w + places) : ''); } }
+  }
+  if (!n.s) return '0';
+  const r = cut(n, 10);
+  if (r.e < -3 || r.e > 9) return sci(r, 8 - lost, true);
+  const d = String(r.m).slice(0, 10);
+  if (r.e >= 0) { const f = d.slice(r.e + 1).replace(/0+$/, ''); return sign + d.slice(0, r.e + 1) + (f ? '.' + f : ''); }
+  const lead = -r.e - 1;
+  return sign + '0.' + '0'.repeat(lead) + d.slice(0, 10 - lead - lost).replace(/0+$/, '');
+}
+
+// =============================================================================
+// §6 TOKENS
+// =============================================================================
+// A program line is kept as on the PB-100: {n: line number, t: [codes]}. Codes below 0x80 are characters,
+// 0x80-0xDF keywords, 0xFE the ':' between statements. A line costs 2 + codes + 1 steps.
+const KW = {                                                    // name: [code, text as listed]
+  SIN: [0x80, 'SIN '], COS: [0x81, 'COS '], TAN: [0x82, 'TAN '], ASN: [0x83, 'ASN '], ACS: [0x84, 'ACS '], ATN: [0x85, 'ATN '],
+  LOG: [0x86, 'LOG '], LN: [0x87, 'LN '], EXP: [0x88, 'EXP '], SQR: [0x89, 'SQR '], INT: [0x8A, 'INT '], FRAC: [0x8B, 'FRAC '],
+  ABS: [0x8C, 'ABS '], SGN: [0x8D, 'SGN '], 'RND(': [0x8E, 'RND('], 'RAN#': [0x8F, 'RAN#'],
+  'LEN(': [0x90, 'LEN('], 'VAL(': [0x91, 'VAL('], 'MID(': [0x92, 'MID('], KEY: [0x93, 'KEY'], CSR: [0x94, 'CSR '],
+  TO: [0x95, ' TO '], STEP: [0x96, ' STEP '], THEN: [0x97, ' THEN '],
+  FOR: [0xA0, 'FOR '], NEXT: [0xA1, 'NEXT '], GOTO: [0xA2, 'GOTO '], GOSUB: [0xA3, 'GOSUB '], RETURN: [0xA4, 'RETURN'], IF: [0xA5, 'IF '],
+  PRINT: [0xA6, 'PRINT '], INPUT: [0xA7, 'INPUT '], MODE: [0xA8, 'MODE '], STOP: [0xA9, 'STOP '], END: [0xAA, 'END'],
+  VAC: [0xB0, 'VAC'], SET: [0xB1, 'SET '], PUT: [0xB2, 'PUT '], GET: [0xB3, 'GET '],
+  DEFM: [0xC0, 'DEFM '], SAVE: [0xC1, 'SAVE '], LOAD: [0xC2, 'LOAD '], VER: [0xC3, 'VER '], LIST: [0xC4, 'LIST '], RUN: [0xC5, 'RUN '], CLEAR: [0xC6, 'CLEAR '],
+};
+const K = {}, KWTEXT = {};
+for (const k in KW) { K[k.replace(/\W/, '')] = KW[k][0]; KWTEXT[KW[k][0]] = KW[k][1]; }
+const COLON = 0xFE, c = ch => CODE.get(ch);
+const QUOTE = c('"'), DOLLAR = c('$'), HASH = c('#'), LPAR = c('('), RPAR = c(')'), COMMA = c(','), SEMI = c(';'), DOT = c('.'), EQ = c('='), EX = c('ᴇ'), EXM = c('ₑ'), LA = c('A'), LZ = c('Z');
+/** keyword names, longest first; a name that ends in '(' also matches with spaces before the bracket */
+const KWLIST = Object.keys(KW).sort((a, b) => b.length - a.length).map(k => ({ code: KW[k][0], re: new RegExp((k.endsWith('(') ? k.slice(0, -1) + ' *\\(' : k), 'y') }));
+KWLIST.unshift({ code: K.GOTO, re: /GO TO/y }, { code: K.GOSUB, re: /GO SUB/y });
+
+/** text -> codes. Spaces outside quotes vanish; unbalanced quotes are ERR2 */
+function tokenize(text) {
+  const t = []; let q = false;
+  next: for (let i = 0; i < text.length;) {
+    const ch = text[i];
+    if (!q) {
+      if (ch === ' ') { i++; continue; }
+      if (ch === ':') { t.push(COLON); i++; continue; }
+      if (ch >= 'A' && ch <= 'Z') for (const k of KWLIST) { k.re.lastIndex = i; if (k.re.test(text)) { t.push(k.code); i = k.re.lastIndex; continue next; } }
+    }
+    if (ch === '"') q = !q;
+    if (!CODE.has(ch)) throw new Err(2);
+    t.push(CODE.get(ch)); i++;
+  }
+  if (q) throw new Err(2);
+  return t;
+}
+/** codes -> text as the PB-100 lists it */
+const detok = t => t.map(x => x === COLON ? ':' : x < 0x80 ? CHARS[x] : KWTEXT[x]).join('');
+const LINEMAX = 62;
+/** a listed line for the 62 character editor: if the added spaces make it too long, they go again */
+function listLine(l, max = LINEMAX) {
+  let s = l.n + ' ' + detok(l.t); if (s.length <= max) return s;
+  let q = false, o = l.n + ' '; for (const ch of s.slice(o.length)) { if (ch === '"') q = !q; if (ch !== ' ' || q) o += ch; } return o;
+}
+const lineSteps = l => l.t.length + 3;
+
+/** typed or imported listing text -> the PB-100's characters */
+function normalise(s) {
+  s = [...s.normalize('NFC')].map(ch => ALIAS[ch] || ch).join('');
+  return s.split('"').map((part, i) => (i % 2 ? part : part.replace(/[a-z]+/g, w => w.toUpperCase())
+    .replace(/<>|><|>=|=>|<=|=</g, m => ({ '<>': '≠', '><': '≠', '>=': '≥', '=>': '≥' }[m] || '≤'))
+    .replace(/([\d.])E(-?)(?=\d)/g, (m, d, minus) => d + (minus ? 'ₑ' : 'ᴇ'))          // 1E5 and 2.5E-3 get the exponent characters
+  ).replace(/ᴇ-/g, 'ₑ')).join('"');
+}
+/** the reverse, for export: the one-character "exponent minus" is written as two */
+const toPlain = s => s.replace(/ₑ/g, 'ᴇ-');
+
+// =============================================================================
+// §7 MACHINE: state, memory, clock
+// =============================================================================
+// Pure logic, no DOM. `host` supplies what hangs on the connectors: {printer, tape, print(text), tapeSave(file),
+// tapeFind(kinds, name)}. The page calls press(key)/release(key), tick(ms) and draws view().
+// A running program is a generator. It adds up what each step would have cost the real processor in this.cost (ms),
+// and tick() lets it run only as far as real time has gone. Waits (STOP, INPUT) simply suspend it.
+const COST = { stmt: 4, token: 3.2, add: 3, mul: 6, div: 8, func: 70, trig: 100, pow: 130, sqr: 40, ran: 10, idx: 5, next: 7.1, char: 1, clear: 2, seek: 0.04 };
+const SCROLL = { first: 1000, next: 150 };                      // ms: pause before a long text starts to move, then per column
+const LISTPAUSE = 2000, AUTO_OFF = 7 * 60000, LATCH = 300, SPEEDS = [1, 3, 10, 60];
+const RAM = { std: 544, or1: 1568 }, MAXVARS = { std: 94, or1: 222 };
+const SEED = 4342944819;
+/** what each key types: plain, with S, in EXT mode, in EXT mode with S */
+const SHIFTED = { Q: '!', W: '"', E: '#', R: '$', T: '(', Y: ')', U: '?', I: ':', O: ';', P: ',', A: 'GOSUB', S: 'FOR', D: 'TO', F: 'STEP', G: 'NEXT', H: 'GOTO', J: 'IF', K: 'THEN', L: 'PRINT',
+  Z: 'RETURN', X: 'STOP', C: 'END', V: 'DEFM', B: 'RUN', N: 'LIST', M: 'INPUT', '=': '≠', EXP: 'π', '.': '↑', '/': '<', '*': '>', '-': '≤', '+': '≥' };
+const EXTSHIFT = { Q: '%', W: "'", E: '@', R: '¥', T: '[', Y: ']', U: '&', I: '←', O: '↓', P: '→', A: '○', S: '□', D: '△', F: '×', G: '÷', H: '♠', J: '♥', K: '♦', L: '♣', Z: '■', X: '·', C: '°', V: '_', B: 'Σ', N: 'Ω', M: 'μ' };
+const blank = () => Array(12).fill(' ');
+
+class PB100 {
+  constructor(host) {
+    this.host = host; this.speed = 1; this.clock = 0; this.or1 = false; this.allReset(); this.on = false; this.auto = false;
+  }
+  /** the ALL RESET button on the back: programs, variables and settings are gone */
+  allReset() {
+    this.prog = Array.from({ length: 10 }, () => []); this.extra = 0; this.vars = Array(26).fill(ZERO); this.dollar = ''; this.ans = '0'; this.seed = SEED;
+    this.format = { k: 'N', n: 0 }; this.powerOn();
+  }
+  powerOn() {
+    this.on = true; this.auto = false; this.idle = 0; this.mode = 'RUN'; this.angle = 'DEG'; this.trace = this.prt = this.ext = this.shift = this.mkey = false;
+    this.area = 0; this.heldId = null; this.heldCh = ''; this.kill(); this.ready();
+  }
+  powerOff(auto = false) { this.on = false; this.auto = auto; this.kill(); }
+  get kind() { return this.or1 ? 'or1' : 'std'; }
+  used(progs = this.prog) { let n = 0; for (const p of progs) for (const l of p) n += lineSteps(l); return n; }
+  free(progs) { return RAM[this.kind] - this.extra * 8 - this.used(progs); }
+
+  /** drop whatever runs or waits */
+  kill() { this.gen = null; this.wait = null; this.susp = null; this.err = null; this.stopReq = false; this.budget = 0; this.cost = 0; this.inval = undefined; this.pline = '';
+    this.subs = []; this.fors = []; this.t = []; this.p = 0; this.li = 0; this.ea = 0; this.direct = false;
+    this.cells = blank(); this.col = 0; this.pend = false; this.fresh = true; this.cont = false; this.areas = false; this.shown = false; this.listing = null; this.buf = ''; this.cur = 0; this.win = 0; }
+
+  // ---- display ---------------------------------------------------------------
+  /** put a fixed text on the display; the next typed key clears it */
+  show(text) { this.cells = [...text.slice(0, 12).padEnd(12)]; this.col = Math.min(12, text.length); this.pend = true; this.fresh = true; this.cont = false; this.areas = false; this.shown = false; this.listing = null; }
+  ready() { this.show('READY P' + this.area); }
+  showAreas() { this.show(''); this.areas = true; }
+  cls() { this.cells = blank(); this.col = 0; this.pend = false; this.long = true; this.cost += COST.clear; }
+  /** empty display with the cursor: ready for a line */
+  newLine() { this.cells = blank(); this.col = 0; this.pend = true; this.fresh = false; this.cont = false; this.areas = false; this.shown = false; this.listing = null; this.buf = ''; this.cur = 0; this.win = 0; }
+  /** program or result output, with the PB-100's scrolling once the 12 columns are full */
+  *out(text) {
+    if (this.pend) this.cls();
+    for (const ch of text) {
+      if (this.col > 11) { yield { delay: this.long ? SCROLL.first : SCROLL.next }; this.long = false; this.cells.shift(); this.cells.push(' '); this.col = 11; }
+      this.cells[this.col++] = ch; this.cost += COST.char;
+    }
+    this.lineOut = true;
+  }
+  /** everything the LCD shows right now */
+  view() {
+    const busy = !!this.gen && !this.wait, v = { on: this.on, cells: this.cells, cursor: -1, block: false, seg: '', blink: -1 };
+    if (!this.on) { v.cells = blank(); return v; }
+    if (this.err) v.cells = [...this.err.padEnd(12)];
+    else if (this.areas) { v.cells = ['P', ' ', ...this.prog.map((p, i) => p.length ? '_' : String(i))]; v.blink = 2 + this.area; }
+    else if (!this.fresh && !busy) { v.cells = [...this.buf.slice(this.win, this.win + 12).padEnd(12)]; v.cursor = this.cur - this.win; v.block = this.cur >= 55; }
+    if (this.mode === 'WRT') v.seg = String(Math.max(0, this.free())); else if (busy) v.seg = '-';
+    v.ind = { EXT: this.ext, S: this.shift, RUN: this.mode === 'RUN', WRT: this.mode === 'WRT', DEG: this.angle === 'DEG', RAD: this.angle === 'RAD', GRA: this.angle === 'GRA', TR: this.trace, PRT: this.prt,
+      STOP: (this.wait === 'stop' || this.wait === 'list') && !this.err };
+    return v;
+  }
+
+  // ---- clock -----------------------------------------------------------------
+  tick(dt) {
+    if (!this.on) return;
+    this.clock += dt;
+    if (!this.gen || this.wait) { this.idle += dt; if (this.idle >= AUTO_OFF) this.powerOff(true); return; }
+    this.idle = 0; this.budget = Math.min(this.budget + dt, 120);
+    const t0 = performance.now(); let n = 0;
+    while (this.budget > 0 && this.gen && !this.wait) { this.step(); if ((++n & 31) === 0 && performance.now() - t0 > 9) { this.budget = 0; break; } }
+  }
+  step() {
+    let r; const v = this.inval; this.inval = undefined;
+    try { r = this.gen.next(v); } catch (e) { if (!(e instanceof Err)) { this.fail(new Err(2)); throw e; } this.fail(e); return; }
+    this.budget -= this.cost / this.speed; this.cost = 0;
+    if (r.done) { this.finish(r.value); return; }
+    if (!r.value) return;
+    if (r.value.delay) this.budget -= r.value.delay / Math.min(this.speed, 4);
+    if (r.value.wait) { this.wait = r.value.wait; this.budget = 0; this.fresh = true; this.cont = false; }
+  }
+  /** position of the running program, as shown by STOP and error messages */
+  where() { const l = this.prog[this.ea][this.li]; return 'P' + this.ea + (l ? '-' + l.n : ''); }
+  fail(e) {
+    const inProgram = !this.direct; this.stopReq = false; this.budget = 0; this.cost = 0; this.wait = null; this.pline = '';
+    this.err = 'ERR' + e.n + (inProgram && !e.bare ? ' ' + this.where() : '');
+    if (inProgram) { this.gen = null; this.susp = null; } else this.restore();
+  }
+  finish(v) {
+    this.gen = null; this.stopReq = false; this.budget = 0;
+    if (this.direct) {
+      if (v && v.run) { this.start(v.run[0], v.run[1]); return; }
+      this.restore();
+      if (v && v.ready) this.ready(); else if (v && v.areas) this.showAreas(); else if (v && v.edit !== undefined) this.editLine(v.edit); else if (v && v.shown) { this.fresh = true; this.cont = !!v.number; } else this.newLine();
+    } else { this.flushPrint(); this.fresh = true; this.pend = true; this.cont = false; }
+    if (this.host.changed) this.host.changed();
+  }
+  /** back to a program that was waiting in STOP while something was calculated by hand */
+  restore() { const s = this.susp; this.gen = null; this.direct = false; this.susp = null; if (s) { this.gen = s.gen; this.wait = s.wait; this.t = s.t; this.p = s.p; this.li = s.li; this.ea = s.ea; } }
+  /** run a program area from its first line, or from `line` (or the next one that exists) */
+  start(area, line = 0) {
+    this.kill(); this.ea = area; const i = this.prog[area].findIndex(l => l.n >= line);
+    if (i < 0) { this.ready(); return; }
+    this.li = i; this.t = this.prog[area][i].t; this.p = 0; this.pend = true; this.gen = this.program();
+  }
+  runDirect(gen, t) {
+    const s = this.gen && this.wait ? { gen: this.gen, wait: this.wait, t: this.t, p: this.p, li: this.li, ea: this.ea } : null;
+    this.cells = this.view().cells.slice(); this.fresh = true; this.areas = false; this.pend = true; this.cont = false; this.wait = null; this.susp = s; this.direct = true; this.t = t; this.p = 0; this.gen = gen; this.budget = 1;
+  }
+
+  // ---- keys ------------------------------------------------------------------
+  /** the character or keyword a key types now */
+  typed(id, s) {
+    if (id === 'SPC') return ' ';
+    if (id.length === 1 && id >= 'A' && id <= 'Z') return this.ext ? (s ? EXTSHIFT[id] : id.toLowerCase()) : s ? (KW[SHIFTED[id]] ? KW[SHIFTED[id]][1] : SHIFTED[id]) : id;
+    if (s && SHIFTED[id]) return SHIFTED[id];
+    return id === 'EXP' ? 'ᴇ' : id.length === 1 ? id : '';
+  }
+  release(id) { if (id === this.heldId) this.heldId = null; }
+  /** KEY: the key held down now. A short tap is remembered until it is read once */
+  readKey() { if (!this.heldCh) return ''; if (this.heldId === null) { const k = this.clock - this.heldAt < LATCH && !this.heldRead ? this.heldCh : ''; this.heldCh = ''; return k; } this.heldRead = true; return this.heldCh; }
+  press(id) {
+    if (!this.on) { if (id === 'AC' && this.auto) this.powerOn(); return; }
+    this.idle = 0;
+    if (id === 'SHIFT') { this.mkey = false; this.shift = !this.shift; return; }
+    if (id === 'MODE') { this.shift = false; this.mkey = !this.mkey; return; }
+    const s = this.shift; this.shift = false;
+    if (this.mkey) { this.mkey = false; if (!this.err) this.modeKey(id); return; }
+    const busy = this.gen && !this.wait, digit = /^\d$/.test(id), tx = s && digit ? '' : this.typed(id, s);
+    this.heldId = id; this.heldCh = tx.length === 1 ? tx : ''; this.heldAt = this.clock; this.heldRead = false;
+    if (id === 'AC') { this.ac(); return; }
+    if (this.err) return;
+    if (id === 'STOP') { if (busy) this.stopReq = true; else if (this.wait && !this.direct) this.show(this.where()); return; }
+    if (busy || (this.wait === 'list' && id !== 'EXE')) return;
+    if (s && digit) { this.select(Number(id)); return; }
+    if (id === 'EXE') { this.exe(); return; }
+    if (id === 'ANS') { this.type(this.ans); return; }
+    if (id === 'LEFT' || id === 'RIGHT') { this.move(id === 'LEFT' ? -1 : 1); return; }
+    if (id === 'DEL') { if (!this.fresh) { if (s) { if (this.buf.length < LINEMAX) this.buf = this.buf.slice(0, this.cur) + ' ' + this.buf.slice(this.cur); } else this.buf = this.buf.slice(0, this.cur) + this.buf.slice(this.cur + 1); } return; }
+    if (tx) this.type(tx);
+  }
+  /** a character from a PC keyboard or the clipboard, without the S and EXT detours */
+  pressChar(ch) {
+    if (!this.on) return;
+    this.idle = 0; this.shift = this.mkey = false; this.heldId = this.heldCh = ch; this.heldAt = this.clock; this.heldRead = false;
+    if (!this.err && !(this.gen && !this.wait) && this.wait !== 'list') this.type(ch);
+  }
+  modeKey(id) {
+    if (id === '0') { this.kill(); this.mode = 'RUN'; this.ready(); }
+    else if (id === '1') { this.kill(); this.mode = 'WRT'; this.showAreas(); }
+    else if (id === '2' || id === '3') this.trace = id === '2';
+    else if (id === '4' || id === '5' || id === '6') this.angle = ['DEG', 'RAD', 'GRA'][id - 4];
+    else if (id === '7' || id === '8') this.prt = id === '7';
+    else if (id === '.') this.ext = !this.ext;
+  }
+  ac() {
+    if (this.gen && !this.wait) { const s = this.susp; if (this.direct && s) { this.restore(); this.newLine(); } else { this.kill(); this.newLine(); } return; }
+    this.err = null;
+    if (this.wait === 'input') { this.show('?'); return; }
+    if (this.wait === 'list') this.kill();
+    this.newLine();
+  }
+  /** S + digit: pick the program area, and in RUN mode start it */
+  select(n) {
+    if (this.wait === 'input') return;
+    this.area = n;
+    if (this.mode === 'WRT') { this.showAreas(); return; }
+    if (this.prog[n].length) this.start(n); else { this.kill(); this.ready(); }
+  }
+  type(text) {
+    if (this.fresh) { const go = this.cont && text.length === 1 && '+-*/↑'.includes(text); this.newLine(); if (go) { this.buf = this.ans; this.cur = this.buf.length; } }
+    for (const ch of text) {
+      if (ch === '-' && this.cur > 0 && this.buf[this.cur - 1] === 'ᴇ') { this.buf = this.buf.slice(0, this.cur - 1) + 'ₑ' + this.buf.slice(this.cur); continue; }
+      if (this.cur >= LINEMAX) break;
+      this.buf = this.buf.slice(0, this.cur) + ch + this.buf.slice(this.cur + 1); this.cur++;
+    }
+    this.scrollTo();
+  }
+  scrollTo() { this.win = Math.min(this.win, this.cur); if (this.cur > this.win + 11) this.win = this.cur - 11; }
+  move(d) {
+    if (this.fresh) { if (!this.shown) return; this.fresh = false; this.shown = false; this.cur = d < 0 ? this.buf.length : 0; this.win = 0; }   // a line just stored can be corrected at once
+    else this.cur = Math.max(0, Math.min(this.buf.length, this.cur + d));
+    this.scrollTo();
+  }
+
+  // ---- EXE, program writing --------------------------------------------------
+  exe() {
+    const text = this.fresh ? '' : this.buf, empty = !text.trim();
+    if (this.mode === 'WRT') { if (!empty) this.store(text); return; }
+    if (this.wait === 'input') { this.cells = blank(); this.col = 0; this.pend = true; this.fresh = true; this.inval = text; this.wait = null; return; }
+    if (empty) { if (this.wait) { if (!this.fresh) this.cells = blank(); this.fresh = true; this.wait = null; } return; }
+    this.enter(text);
+  }
+  enter(text) {
+    if (this.prt && this.host.printer) this.host.print(text);
+    let t; try { t = tokenize(text); balance(t); } catch (e) { this.err = 'ERR' + e.n; return; }
+    this.runDirect(this.command(t), t);
+  }
+  /** WRT mode: a numbered line is stored, changed or (number only) deleted; anything else is a command */
+  store(text) {
+    const m = /^\s*(\d+)(.*)$/.exec(text); if (!m) { this.enter(text); return; }
+    const n = Number(m[1]), at = this.listing; let t;
+    try {
+      if (n < 1 || n > 9999) throw new Err(2);
+      t = tokenize(m[2]); balance(t);
+      const P = this.prog[this.area], rest = P.filter(l => l.n !== n), next = t.length ? [...rest, { n, t }].sort((a, b) => a.n - b.n) : rest;
+      if (t.length && this.free(this.prog.map((p, i) => i === this.area ? next : p)) < 0) throw new Err(1);
+      this.prog[this.area] = next;
+    } catch (e) { if (!(e instanceof Err)) throw e; this.err = 'ERR' + e.n; return; }
+    if (this.host.changed) this.host.changed();
+    if (at !== null) { this.editLine(at + 1); return; }
+    if (!t.length) { this.newLine(); return; }
+    const s = listLine({ n, t }); this.show(s); this.buf = s; this.shown = true;
+  }
+  /** WRT mode LIST: the line numbered `from` or the next one comes up for editing, cursor behind it */
+  editLine(from) {
+    const l = this.prog[this.area].find(x => x.n >= from); if (!l) { this.showAreas(); return; }
+    this.newLine(); this.buf = listLine(l); this.cur = this.buf.length; this.listing = l.n; this.scrollTo();
+  }
+
+  // ---- printer ---------------------------------------------------------------
+  needPrinter() { if (!this.host.printer) throw new Err(9); }
+  flushPrint() { if (this.pline && this.host.printer) this.host.print(this.pline); this.pline = ''; }
+
+  // ---- saving the machine ----------------------------------------------------
+  save() { return { v: 1, or1: this.or1, extra: this.extra, prog: this.prog.map(p => p.map(l => [l.n, ...l.t])), vars: this.vars.map(x => typeof x === 'string' ? x : x.s ? [x.s, x.m, x.e] : 0), dollar: this.dollar, ans: this.ans, seed: this.seed, format: this.format }; }
+  load(d) {
+    if (!d || d.v !== 1) return false;
+    this.or1 = !!d.or1; this.extra = Math.max(0, Math.min(MAXVARS[this.kind] - 26, d.extra | 0));
+    this.prog = Array.from({ length: 10 }, (_, i) => ((d.prog || [])[i] || []).map(([n, ...t]) => ({ n, t })));
+    this.vars = Array.from({ length: 26 + this.extra }, (_, i) => { const x = (d.vars || [])[i]; return typeof x === 'string' ? x : Array.isArray(x) ? { s: x[0], m: x[1], e: x[2] } : ZERO; });
+    this.dollar = String(d.dollar || ''); this.ans = String(d.ans || '0'); this.seed = d.seed || SEED; this.format = d.format || { k: 'N', n: 0 };
+    return true;
+  }
+  setExtra(n) { if (n < 0 || 26 + n > MAXVARS[this.kind] || RAM[this.kind] - n * 8 - this.used() < 0) throw new Err(1);
+    this.extra = n; const v = this.vars.slice(0, 26 + n); while (v.length < 26 + n) v.push(ZERO); this.vars = v; }
+}
+/** brackets must pair up, as the PB-100 checks when a line is entered */
+function balance(t) { let d = 0, q = false; for (const x of t) { if (x === QUOTE) q = !q; else if (q) continue; else if (x === LPAR || x === K.RND || x === K.LEN || x === K.VAL || x === K.MID) d++; else if (x === RPAR && --d < 0) break; } if (d) throw new Err(2); }
+
+// =============================================================================
+// §8 BASIC: expressions, statements, commands
+// =============================================================================
+const isNum = v => typeof v !== 'string';
+const CSTOP = { wait: 'stop' };
+const BASIC = {
+  tok() { this.cost += COST.token; return this.t[this.p++]; },
+  need(k) { if (this.t[this.p] !== k) throw new Err(2); this.p++; this.cost += COST.token; },
+  ended() { const k = this.t[this.p]; return k === undefined || k === COLON; },
+
+  // ---- variables: A-Z and the array view of the same memory --------------------
+  ref() {
+    const k = this.tok(); if (k === DOLLAR) return { all: true, s: true };
+    if (k === undefined || k < LA || k > LZ) throw new Err(2);
+    let i = k - LA, s = false, arr = false;
+    if (this.t[this.p] === DOLLAR) { this.tok(); s = true; }
+    if (this.t[this.p] === LPAR) { this.tok(); const x = toInt(this.num()); this.need(RPAR); this.cost += COST.idx; if (x < 0) throw new Err(6); i += x; arr = true; }
+    if (i >= this.vars.length) throw new Err(6);
+    return { i, s, arr };
+  },
+  get(r) {
+    if (r.all) return this.dollar;
+    const v = this.vars[r.i];
+    if (typeof v === 'string') { if (!r.s) throw new Err(6); return v; }
+    if (r.s) { if (v.s) throw new Err(6); return ''; }
+    return v;
+  },
+  put(r, v) {
+    if (r.s !== (typeof v === 'string')) throw new Err(2);
+    if (r.all) { if (v.length > 30) throw new Err(5); this.dollar = v; return; }
+    if (r.s) { if (v.length > 7) throw new Err(5); this.vars[r.i] = v || ZERO; } else this.vars[r.i] = v;
+  },
+
+  // ---- expressions ---------------------------------------------------------------
+  num() { const v = this.expr(); if (!isNum(v)) throw new Err(2); return v; },
+  expr() {
+    let a = this.term();
+    for (;;) {
+      const k = this.t[this.p]; if (k !== 1 && k !== 2) return a;             // + and -
+      this.tok(); this.hold(1); const b = this.term(); this.hold(-1); this.cost += COST.add;
+      if (!isNum(a) || !isNum(b)) { if (isNum(a) || isNum(b) || k === 2) throw new Err(2); a += b; } else a = k === 1 ? add(a, b) : sub(a, b);
+    }
+  },
+  term() {
+    let a = this.pow();
+    for (;;) {
+      const k = this.t[this.p]; if (k !== 3 && k !== 4) return a;             // * and /
+      this.tok(); this.hold(1); const b = this.pow(); this.hold(-1); if (!isNum(a) || !isNum(b)) throw new Err(2);
+      this.cost += k === 3 ? COST.mul : COST.div; a = k === 3 ? mul(a, b) : div(a, b);
+    }
+  },
+  pow() {
+    let a = this.unary();
+    while (this.t[this.p] === 5) { this.tok(); this.hold(1); const b = this.unary(); this.hold(-1); if (!isNum(a) || !isNum(b)) throw new Err(2); this.cost += COST.pow; a = power(a, b); }
+    return a;
+  },
+  /** the PB-100 can keep 6 values waiting in one expression */
+  hold(d) { this.held += d; if (this.held > 6) throw new Err(1); },
+  unary() {
+    let n = false, sign = false;
+    while (this.t[this.p] === 1 || this.t[this.p] === 2) { if (this.tok() === 2) n = !n; sign = true; }
+    const v = this.prim(); if (sign && !isNum(v)) throw new Err(2);
+    return n ? neg(v) : v;
+  },
+  literal() {
+    let m = 0, digits = 0, e = -1, any = false, dot = false, k;
+    for (;; this.p++) {
+      k = this.t[this.p];
+      if (k === DOT) { if (dot) throw new Err(2); dot = true; continue; }
+      if (!(k >= 16 && k <= 25)) break;
+      any = true; const d = k - 16;
+      if (digits || d) { if (digits < 12) { m = m * 10 + d; digits++; } else if (!dot) digits++; if (!dot) e = digits - 1; } else if (dot) e--;
+    }
+    if (!any && !dot) throw new Err(2);
+    this.cost += COST.token;
+    let x = 0;
+    if (k === EX || k === EXM) { this.p++; let n = 0; for (; this.t[this.p] >= 16 && this.t[this.p] <= 25; this.p++) { x = x * 10 + this.t[this.p] - 16; if (++n > 2) throw new Err(2); } if (!n) throw new Err(2); if (k === EXM) x = -x; }
+    if (!m) return ZERO;
+    while (m < P11) m *= 10;
+    return mk(1, m, e + x);
+  },
+  text() { let s = ''; for (;;) { const k = this.t[this.p++]; if (k === undefined) throw new Err(2); if (k === QUOTE) break; s += CHARS[k]; } this.cost += COST.token + s.length * 0.5; return s; },
+  prim() {
+    const k = this.t[this.p];
+    if ((k >= 16 && k <= 25) || k === DOT) return this.literal();
+    if (k >= LA && k <= LZ || k === DOLLAR) return this.get(this.ref());
+    if (k === undefined) throw new Err(2);
+    this.tok();
+    if (k === LPAR) { const v = this.expr(); this.need(RPAR); return v; }
+    if (k === QUOTE) { const s = this.text(); if (s.length > 30) throw new Err(5); return s; }
+    if (k === c('π')) return PI;
+    if (k >= K.SIN && k <= K.SGN) { const a = this.unary(); if (!isNum(a)) throw new Err(2); return this.func(k, a); }
+    switch (k) {
+      case K.RND: { const a = this.num(); this.need(COMMA); const y = toInt(this.num()); this.need(RPAR); if (Math.abs(y) >= 100) throw new Err(3); this.cost += COST.div; return round(a, y); }
+      case K.RAN: { this.cost += COST.ran; do this.seed = Number((BigInt(this.seed) * 7368062561n + 2718281829n) % 10000000000n); while (!this.seed); return mk(1, this.seed, 1); }
+      case K.LEN: { const s = this.expr(); this.need(RPAR); if (isNum(s)) throw new Err(2); return int(s.length); }
+      case K.VAL: { const s = this.expr(); this.need(RPAR); if (isNum(s)) throw new Err(2); return this.val(s); }
+      case K.MID: { const m = toInt(this.num()), s = this.dollar; let n = s.length - m + 1; if (this.t[this.p] === COMMA) { this.tok(); n = toInt(this.num()); } this.need(RPAR);
+        if (m < 1 || n < 0 || m + n > s.length + 1) throw new Err(5); return s.substr(m - 1, n); }
+      case K.KEY: return this.readKey();
+    }
+    throw new Err(2);
+  },
+  /** VAL: the number a string spells. If it spells none the PB-100 shows ERR2 without saying where */
+  val(s) {
+    const keep = [this.t, this.p]; let v;
+    try { this.t = tokenize(s); this.p = 0; let n = false; while (this.t[this.p] === 1 || this.t[this.p] === 2) if (this.t[this.p++] === 2) n = !n; v = this.literal(); if (n) v = neg(v); if (this.p !== this.t.length) throw new Err(2); }
+    catch (e) { throw e instanceof Err ? new Err(e.n, true) : e; } finally { [this.t, this.p] = keep; }
+    return v;
+  },
+  func(k, a) {
+    const name = ['SIN', 'COS', 'TAN', 'ASN', 'ACS', 'ATN'][k - K.SIN];
+    if (name) { this.cost += COST.trig; return name[0] === 'A' ? arc(name, a, this.angle) : trig(name, a, this.angle); }
+    const x = toNum(a);
+    switch (k) {
+      case K.LOG: case K.LN: if (a.s <= 0) throw new Err(3); this.cost += COST.func; return snap(fromNum(k === K.LN ? Math.log(x) : Math.log10(x)));
+      case K.EXP: this.cost += COST.func; if (x >= 230.2585092995) throw new Err(3); return x < -230 ? ZERO : snap(fromNum(Math.exp(x)));
+      case K.SQR: if (a.s < 0) throw new Err(3); this.cost += COST.sqr; return snap(fromNum(Math.sqrt(x)));
+      case K.INT: return floor(a);
+      case K.FRAC: return frac(a);
+      case K.ABS: return a.s < 0 ? neg(a) : a;
+      default: return int(a.s);
+    }
+  },
+  /** comparison inside IF */
+  cond() {
+    const a = this.expr(), k = this.tok(), b = this.expr(); let d;
+    if (isNum(a) !== isNum(b)) throw new Err(2);
+    if (isNum(a)) d = cmp(a, b); else { d = 0; for (let i = 0; !d && i < Math.max(a.length, b.length); i++) d = (CODE.get(a[i]) ?? -1) - (CODE.get(b[i]) ?? -1); }
+    switch (CHARS[k]) { case '=': return d === 0; case '≠': return d !== 0; case '<': return d < 0; case '>': return d > 0; case '≤': return d <= 0; case '≥': return d >= 0; }
+    throw new Err(2);
+  },
+
+  // ---- running a program -----------------------------------------------------------
+  /** place in the program a jump comes back to */
+  here() { return { ea: this.ea, li: this.li, p: this.p }; },
+  go(h) { this.ea = h.ea; this.li = h.li; this.t = this.prog[h.ea][h.li].t; this.p = h.p; },
+  /** line number or #area after GOTO, GOSUB and THEN */
+  target() {
+    if (this.t[this.p] === HASH) { this.tok(); const n = toInt(this.num()); if (n < 0 || n > 9) throw new Err(5); if (!this.prog[n].length) throw new Err(4); return { ea: n, li: 0, p: 0 }; }
+    const n = toInt(this.num()), P = this.prog[this.ea], li = P.findIndex(l => l.n === n);
+    if (li < 0) throw new Err(4);
+    for (let i = 0; i < li; i++) this.cost += lineSteps(P[i]) * COST.seek;
+    return { ea: this.ea, li, p: 0 };
+  },
+  *program() {
+    this.lineOut = this.halted = false;
+    for (;;) {
+      if (this.p >= this.t.length) { if (++this.li >= this.prog[this.ea].length) { this.li--; return; } this.t = this.prog[this.ea][this.li].t; this.p = 0; this.lineOut = false; this.cost += COST.token; continue; }
+      const line = this.prog[this.ea][this.li], at = this.where(); this.held = 0; this.free1 = false; this.cost += COST.stmt;
+      const g = this.statement();
+      if (g === 'end') return;
+      if (g) yield* g;
+      const moved = this.prog[this.ea][this.li] !== line || this.p === 0;
+      if (!this.free1 && this.p < this.t.length) { if (this.t[this.p] === COLON) this.p++; else if (!moved) throw new Err(2); }
+      if (this.trace && (moved || this.p >= this.t.length)) { if (!this.halted) { if (!this.lineOut) this.show(at); this.stopReq = false; yield CSTOP; this.pend = true; } this.lineOut = this.halted = false; }
+      else if (this.stopReq) { this.stopReq = false; yield CSTOP; }
+      else yield;
+    }
+  },
+  statement() {
+    const k = this.t[this.p];
+    if (k >= LA && k <= LZ || k === DOLLAR) { const r = this.ref(); this.need(EQ); this.put(r, this.expr()); return null; }
+    if (k === COLON) return null;
+    this.tok();
+    switch (k) {
+      case K.FOR: {
+        const r = this.ref(); if (r.s || r.arr) throw new Err(2); this.need(EQ); const v = this.num(); this.need(K.TO); const to = this.num(); let step = int(1);
+        if (this.t[this.p] === K.STEP) { this.tok(); step = this.num(); } if (!this.ended()) throw new Err(2);
+        this.vars[r.i] = v; let f = this.fors.find(x => x.i === r.i); if (!f) { if (this.fors.length >= 4) throw new Err(7); this.fors.push(f = { i: r.i }); }
+        Object.assign(f, { to, step, at: this.here() }); return null; }
+      case K.NEXT: {
+        const t0 = this.cost, r = this.ref(); if (r.s || r.arr) throw new Err(2); const n = this.fors.findIndex(x => x.i === r.i); if (n < 0) throw new Err(7);
+        const f = this.fors[n], v = add(this.get(r), f.step); this.vars[r.i] = v;
+        this.cost = t0 + COST.next - COST.stmt - COST.token;
+        if (f.step.s < 0 ? cmp(v, f.to) >= 0 : cmp(v, f.to) <= 0) { this.go(f.at); } else this.fors.splice(n, 1); return null; }
+      case K.GOTO: this.go(this.target()); this.free1 = true; return null;
+      case K.GOSUB: { const to = this.target(); if (!this.ended()) throw new Err(2); if (this.subs.length >= 8) throw new Err(7); this.subs.push(this.here()); this.go(to); this.free1 = true; return null; }
+      case K.RETURN: { const h = this.subs.pop(); if (!h) throw new Err(7); this.go(h); return null; }
+      case K.IF: {
+        const yes = this.cond(), sep = this.tok();
+        if (sep === K.THEN) { if (yes) { const h = this.target(); if (!this.ended()) throw new Err(2); this.go(h); this.free1 = true; } else while (!this.ended()) this.p++; return null; }
+        if (sep !== SEMI) throw new Err(2);
+        if (yes) this.free1 = true; else this.p = this.t.length; return null; }
+      case K.PRINT: return this.print();
+      case K.INPUT: return this.input();
+      case K.MODE: { const n = toInt(this.num()); if (n < 4 || n > 8) throw new Err(5); this.modeKey(String(n)); return null; }
+      case K.STOP: return this.stop();
+      case K.END: return 'end';
+      case K.VAC: case K.SET: case K.PUT: case K.GET: return this.shared(k);
+    }
+    throw new Err(2);
+  },
+  *stop() { yield CSTOP; },
+  *print() {
+    if (this.ended()) { this.flushPrint(); this.pend = true; return; }        // the display is cleared by whatever is printed next
+    if (this.prt) this.needPrinter();
+    for (;;) {
+      let sep;
+      if (this.t[this.p] === K.CSR) {
+        this.tok(); const n = toInt(this.num()); if (n < 0 || n > 11) throw new Err(5);
+        if (this.pend) this.cls(); this.col = n; if (this.prt) this.pline = this.pline.slice(0, n).padEnd(n);
+      } else {
+        const v = this.expr(), s = isNum(v) ? (v.s < 0 ? '' : ' ') + (this.ans = fmt(v, this.format)) : v;
+        yield* this.out(s); if (this.prt) this.pline += s;
+      }
+      if (this.ended()) break;
+      sep = this.tok();
+      if (sep === SEMI) { if (this.ended()) return; continue; }
+      if (sep !== COMMA) throw new Err(2);
+      if (this.prt) this.flushPrint(); else yield CSTOP;
+      this.pend = true; if (this.ended()) return;
+    }
+    if (this.prt) this.flushPrint(); else { yield CSTOP; this.halted = true; }
+    this.pend = true;
+  },
+  *input() {
+    for (;;) {
+      if (this.t[this.p] === QUOTE) { this.tok(); yield* this.out(this.text()); this.need(COMMA); if (this.t[this.p] === QUOTE) continue; }
+      const r = this.ref(); if (!this.ended() && this.t[this.p] !== COMMA) throw new Err(2);
+      yield* this.out('?');
+      for (;;) {
+        const s = yield { wait: 'input' }; this.pend = true;
+        try { this.put(r, r.s ? s : this.entry(s)); if (this.prt) { this.flushPrint(); this.host.print('?' + s); } this.cls(); break; }
+        catch (e) { if (!(e instanceof Err)) throw e; this.err = 'ERR' + e.n; }           // [AC] brings the question back, see ac()
+      }
+      if (this.t[this.p] !== COMMA) return;
+      this.tok();
+    }
+  },
+  /** INPUT to a number takes a whole expression */
+  entry(s) { const keep = [this.t, this.p, this.held]; try { this.t = tokenize(s); this.p = 0; this.held = 0; const v = this.num(); if (this.p !== this.t.length) throw new Err(2); return v; } finally { [this.t, this.p, this.held] = keep; } },
+
+  // ---- by hand --------------------------------------------------------------------
+  *command(t) {
+    let shown = false, number = false, r = null; this.lineOut = false;
+    for (;;) {
+      const k = this.t[this.p]; this.held = 0; this.cost += COST.stmt; shown = number = false; r = null;
+      if (k === undefined) break;
+      if (k >= K.VAC && k <= K.GET) { const g = (this.p++, this.shared(k)); if (g) yield* g; }
+      else if (k >= K.DEFM && k <= K.CLEAR) { this.p++; r = yield* this.manual(k); if (r && (r.run || r.areas || r.edit !== undefined)) return r; shown = !!(r && r.shown); }
+      else if (this.mode === 'WRT') throw new Err(2);
+      else {
+        let done = false;
+        if (k >= LA && k <= LZ || k === DOLLAR) { const p = this.p, ref = this.refOrNull(); if (ref && this.t[this.p] === EQ) { this.tok(); this.put(ref, this.expr()); done = true; } else this.p = p; }
+        if (!done) { const v = this.expr(); if (!this.ended()) throw new Err(2); const s = isNum(v) ? fmt(v, this.format) : v; number = isNum(v); if (number) this.ans = s; this.pend = true; yield* this.out(s); shown = true;
+          if (this.prt) { this.needPrinter(); this.host.print(s.padStart(20)); } }
+      }
+      if (this.t[this.p] === COLON) { this.p++; continue; }
+      if (this.p < this.t.length) throw new Err(2);
+      break;
+    }
+    return r && r.ready ? r : { shown, number };
+  },
+  refOrNull() { try { return this.ref(); } catch (e) { if (e instanceof Err) { if (e.n === 2) return null; } throw e; } },
+  /** commands that work in programs and by hand */
+  shared(k) {
+    if (k === K.VAC) { if (!this.ended()) throw new Err(2); this.vars.fill(ZERO); this.dollar = ''; return null; }
+    if (k === K.SET) {
+      const f = CHARS[this.tok()]; if (f === 'N') { this.format = { k: 'N', n: 0 }; return null; }
+      if (f !== 'E' && f !== 'F' && f !== 'ᴇ') throw new Err(2);
+      const n = toInt(this.num()); if (n < 0 || n > 9) throw new Err(5); this.format = { k: f === 'F' ? 'F' : 'E', n }; return null; }
+    return this.data(k === K.PUT);
+  },
+  fileName() { if (this.t[this.p] !== QUOTE) return ''; this.tok(); const s = this.text(); if (s.length > 8) throw new Err(5); return s; },
+  needTape() { if (!this.host.tape) throw new Err(9); },
+  *data(put) {
+    const name = this.fileName(); let all = false, from = null, to = null;
+    if (this.t[this.p] === DOLLAR) { this.tok(); all = true; if (this.t[this.p] === COMMA) this.tok(); }
+    if (!this.ended()) { from = this.ref().i; to = from; if (this.t[this.p] === COMMA) { this.tok(); to = this.ref().i; if (to === undefined) throw new Err(2); } if (from === undefined) throw new Err(2); }
+    else if (!all) throw new Err(2);
+    if (to < from) throw new Err(6);
+    this.needTape();
+    if (put) { const d = { kind: 'DF', name, dollar: all ? this.dollar : null, data: from === null ? [] : this.save().vars.slice(from, to + 1) }; yield { delay: 1500 + d.data.length * 60 }; this.host.tapeSave(d); return; }
+    yield { delay: 1500 }; const d = this.host.tapeFind(['DF'], name); if (!d) throw new Err(9);
+    yield { delay: d.data.length * 60 };
+    if (all && d.dollar !== null) this.dollar = d.dollar;
+    if (from !== null) d.data.slice(0, to - from + 1).forEach((x, i) => { this.vars[from + i] = typeof x === 'string' ? x : Array.isArray(x) ? { s: x[0], m: x[1], e: x[2] } : ZERO; });
+  },
+  /** commands that only work by hand */
+  *manual(k) {
+    const wrt = this.mode === 'WRT', a = this.t[this.p] === LA; let n = null;
+    switch (k) {
+      case K.DEFM:
+        if (!this.ended()) { n = toInt(this.num()); this.setExtra(n); }
+        this.pend = true; yield* this.out('***VAR:' + this.vars.length); return { shown: true };
+      case K.RUN: if (wrt) throw new Err(2); if (!this.ended()) n = toInt(this.num()); if (this.p < this.t.length) throw new Err(2); return { run: [this.area, n || 0] };
+      case K.CLEAR: if (!wrt) throw new Err(2); if (a) this.p++; if (!this.ended()) throw new Err(2); if (a) this.prog = this.prog.map(() => []); else this.prog[this.area] = []; return { areas: true };
+      case K.LIST:
+        if (a) this.p++; else if (!this.ended()) n = toInt(this.num()); if (!this.ended()) throw new Err(2);
+        if (wrt) return { edit: n || 0 };
+        yield* this.list(a ? [...this.prog.keys()] : [this.area], n || 0); return { ready: true };
+      case K.SAVE: case K.LOAD: case K.VER: {
+        if (a && k !== K.VER) this.p++; const name = this.fileName(); if (!this.ended()) throw new Err(2); this.needTape();
+        const pack = p => p.map(l => [l.n, ...l.t]), bytes = this.used(a ? this.prog : [this.prog[this.area]]);
+        if (k === K.SAVE) { yield { delay: 1500 + bytes * 6 }; this.host.tapeSave(a ? { kind: 'AF', name, progs: this.prog.map(pack) } : { kind: 'PF', name, prog: pack(this.prog[this.area]) }); return null; }
+        yield { delay: 1500 }; const f = this.host.tapeFind(k === K.VER ? ['PF', 'AF', 'DF'] : [a ? 'AF' : 'PF'], name); if (!f) throw new Err(9);
+        this.pend = true; yield* this.out((f.kind + ':' + f.name).slice(0, 12)); yield { delay: 1500 }; if (k === K.VER) return { shown: true };
+        const open = p => p.map(([n, ...t]) => ({ n, t })), next = a ? f.progs.map(open) : this.prog.map((p, i) => i === this.area ? open(f.prog) : p);
+        if (this.free(next) < 0) throw new Err(1); this.prog = next; this.susp = null; return wrt ? { areas: true } : { ready: true }; }
+    }
+    throw new Err(2);
+  },
+  *list(areas, from) {
+    if (this.prt) this.needPrinter();
+    for (const a of areas) {
+      if (areas.length > 1) { if (!this.prog[a].length) continue; this.pend = true; yield* this.out('P' + a); if (this.prt) this.host.print('P' + a); yield { delay: this.prt ? 150 : LISTPAUSE / 2 }; }
+      for (const l of this.prog[a]) {
+        if (l.n < from) continue;
+        this.pend = true; const body = detok(l.t); yield* this.out(l.n + ' ' + body);
+        if (this.prt) { const s = String(l.n).padStart(4) + ' '; for (let i = 0; i < Math.max(1, body.length); i += 15) this.host.print((i ? '     ' : s) + body.slice(i, i + 15)); yield { delay: 150 }; }
+        else for (let i = 0; i < 20; i++) { if (this.stopReq) { this.stopReq = false; yield { wait: 'list' }; break; } yield { delay: LISTPAUSE / 20 }; }
+      }
+    }
+  },
+};
+Object.defineProperties(PB100.prototype, Object.getOwnPropertyDescriptors(BASIC));
+
+// ---- program listings as text ------------------------------------------------
+/** "P0" / "DEFM 10" / numbered lines -> {areas: {n: [{n, t}]}, extra, errors: [{row, text, why}]} */
+function parseListing(src, area) {
+  const areas = {}, errors = []; let extra = null, a = area;
+  src.split(/\r?\n/).forEach((raw, i) => {
+    let m; const bad = why => errors.push({ row: i + 1, text: raw.trim(), why }); const s = raw.trim(); if (!s || /^['/]{1,2}\s|^\/\//.test(s)) return;
+    if ((m = /^\[?P([0-9])\]?:?$/i.exec(s))) { a = Number(m[1]); return; }
+    if ((m = /^DEFM\s*(\d+)$/i.exec(s))) { extra = Number(m[1]); return; }
+    if (!(m = /^(\d{1,4})\s*(.*)$/.exec(s)) || !Number(m[1])) { bad('no line number'); return; }
+    try {
+      const t = tokenize(normalise(m[2])); balance(t); if (!t.length) return bad('empty line');
+      const l = { n: Number(m[1]), t }; if (listLine(l).length > LINEMAX) bad('longer than 62 characters');
+      else { const P = areas[a] = (areas[a] || []).filter(x => x.n !== l.n); P.push(l); P.sort((x, y) => x.n - y.n); }
+    } catch (e) { if (!(e instanceof Err)) throw e; const odd = [...normalise(m[2])].find(ch => !CODE.has(ch)); bad(odd ? 'the PB-100 has no ' + odd : 'quotes or brackets do not pair up'); }
+  });
+  return { areas, extra, errors };
+}
+const listing = p => p.map(l => l.n + ' ' + toPlain(detok(l.t))).join('\n');
+
+// =============================================================================
+// §9 LCD
+// =============================================================================
+// Drawn in case units (535 x 130) on a canvas. Every dot and symbol has its own darkness that follows the
+// signal slowly, as liquid crystal does; fast PRINT loops therefore blur and flicker like the original.
+const LCD = {
+  W: 535, H: 130, INK: [28, 33, 42], RISE: 42, FALL: 95, level: new Float32Array(420 + 28 + 11), goal: new Uint8Array(420 + 28 + 11), key: '', contrast: 0.55,
+  SIGNS: [['EXT', 16, 30, 17], ['S', 62, 24, 16], ['RUN', 80, 17, 13], ['WRT', 80, 33, 13], ['DEG', 119, 25, 16], ['RAD', 157, 25, 16], ['GRA', 195, 25, 16], ['TR', 235, 25, 16], ['PRT', 384, 25, 17], ['STOP', 428, 25, 17]],
+  SEG: { '0': 63, '1': 6, '2': 91, '3': 79, '4': 102, '5': 109, '6': 125, '7': 7, '8': 127, '9': 111, '-': 64, ' ': 0 },
+  init(canvas) { this.cv = canvas; this.g = canvas.getContext('2d'); },
+  size(k) { const r = Math.min(3, window.devicePixelRatio || 1) * k; this.cv.width = Math.round(this.W * r); this.cv.height = Math.round(this.H * r); this.r = r; this.key = ''; },
+  /** fills goal[] from what the machine shows */
+  aim(v, blink) {
+    const G = this.goal; G.fill(0); if (!v.on) return;
+    for (let i = 0; i < 12; i++) {
+      let code = CODE.get(v.cells[i]) ?? 0;
+      if (i === v.cursor && blink) code = CODE.get(v.block ? '■' : '_'); else if (i === v.cursor && v.block) code = 0;
+      if (i === v.blink && !blink) code = 0;
+      for (let r = 0; r < 7; r++) for (let b = DOTS[code][r], x = 4; b; b >>= 1, x--) if (b & 1) G[i * 35 + r * 5 + x] = 1;
+    }
+    const s = v.seg.padStart(4); for (let i = 0; i < 4; i++) for (let b = this.SEG[s[i]] || 0, n = 0; b; b >>= 1, n++) if (b & 1) G[420 + i * 7 + n] = 1;
+    this.SIGNS.forEach(([k], i) => { if (v.ind[k]) G[448 + i] = 1; });
+  },
+  /** one frame; true while something is still changing */
+  draw(v, dt, blink) {
+    this.aim(v, blink); let moving = false; const L = this.level, G = this.goal, up = 1 - Math.exp(-dt / this.RISE), down = 1 - Math.exp(-dt / this.FALL);
+    for (let i = 0; i < L.length; i++) { const d = G[i] - L[i]; if (!d) continue; moving = true; L[i] = Math.abs(d) < 0.02 ? G[i] : L[i] + d * (d > 0 ? up : down); }
+    if (moving || this.key !== 'done') { this.paint(); this.key = 'done'; }
+    return moving;
+  },
+  paint() {
+    const { g, level: L, contrast } = this, on = Math.max(0.12, Math.min(0.96, 0.2 + contrast * 1.2)), ghost = Math.max(0, contrast - 0.5) * 0.4;
+    g.setTransform(this.r, 0, 0, this.r, 0, 0); g.clearRect(0, 0, this.W, this.H); g.fillStyle = g.strokeStyle = `rgb(${this.INK})`;
+    for (const [dx, dy, f] of [[1.6, 3, 0.13], [0, 0, 1]]) {                  // the dots' shadow on the mirror behind the glass, then the dots
+      const a = x => (ghost + (on - ghost) * x) * f;
+      g.save(); g.translate(dx, dy);
+      for (let i = 0; i < 12; i++) for (let r = 0; r < 7; r++) for (let x = 0; x < 5; x++) { const l = a(L[i * 35 + r * 5 + x]); if (l < 0.006) continue; g.globalAlpha = l; g.fillRect(20.5 + (i * 6 + x) * 6.96, 59 + r * 8.5, 6.2, 7.7); }
+      g.lineWidth = 3.4; g.lineCap = 'butt';
+      for (let d = 0; d < 4; d++) { const X = 278 + d * 24;
+        [[2, 0, 13, 0], [15, 1.5, 14, 12.5], [14, 15.5, 13, 26.5], [0, 28, 11, 28], [-1, 15.5, -2, 26.5], [0, 1.5, -1, 12.5], [1, 14, 12, 14]].forEach(([x1, y1, x2, y2], n) => { const l = a(L[420 + d * 7 + n]); if (l < 0.006) return; g.globalAlpha = l; g.beginPath(); g.moveTo(X + x1, 12 + y1); g.lineTo(X + x2, 12 + y2); g.stroke(); }); }
+      g.textBaseline = 'middle'; g.textAlign = 'left'; g.lineWidth = 1.8;
+      this.SIGNS.forEach(([t, x, y, size], n) => { const l = a(L[448 + n]); if (l < 0.006) return; g.globalAlpha = l; g.font = `700 ${size}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+        g.fillText(t, x, y); if (t === 'S') g.strokeRect(x - 4, y - 10.5, 18.5, 19.5); });
+      g.restore();
+    }
+    g.globalAlpha = 1;
+  },
+};
+
+// =============================================================================
+// §10 CASE
+// =============================================================================
+const ART = (d, fill) => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${d}"${fill ? ' fill="currentColor" stroke="none"' : ''}/></svg>`;
+const CAPS = { LEFT: ART('M3 12l7-6v3.5h11v5H10V18z'), RIGHT: ART('M21 12l-7-6v3.5H3v5h11V18z'), EXP: ART('M5 4h15M5 20h15M5 12h13M5 4v16M9 4v16'), '.': ART('M12 9a3 3 0 1 0 .01 0z', true), 0: ART('M12 2.5c-4.6 0-6 4.3-6 9.5s1.4 9.5 6 9.5 6-4.3 6-9.5-1.4-9.5-6-9.500zM8 18.500l8-13').replace('/>', ' stroke-width="3.4"/>'),
+  '/': ART('M6 20L18 4').replace('/>', ' stroke-width="3.6"/>'), '*': ART('M12 4v16M5 8l14 8M19 8L5 16').replace('/>', ' stroke-width="3"/>'), '-': ART('M4 12h16').replace('/>', ' stroke-width="3.6"/>'), '+': ART('M4 12h16M12 4v16').replace('/>', ' stroke-width="3.6"/>'), '=': ART('M4 8.500h16M4 15.500h16').replace('/>', ' stroke-width="3"/>') };
+const SAYKEY = { S: 'S, shift', LEFT: 'Cursor left', RIGHT: 'Cursor right', SPC: 'Space', EXP: 'Exponent', '.': 'Point', '/': 'Divide', '*': 'Multiply', '-': 'Minus', '+': 'Plus', '=': 'Equals', AC: 'AC, all clear, on', DEL: 'Delete, insert', EXE: 'EXE, execute', ANS: 'Answer' };
+/** keys in rows; '@S' is the shift key, plain 'S' the letter */
+const ROWS = [['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'], ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'ANS'], ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'SPC', '=', 'EXP']];
+const PAD = [['AC', 'DEL', 'STOP', '/'], ['7', '8', '9', '*'], ['4', '5', '6', '-'], ['1', '2', '3', '+'], ['0', '.', 'EXE']];
+/** the two arrangements: the real one, and a stacked one for upright phones. All numbers are case units (wide: 10 per mm) */
+const WIDE = { W: 1617, H: 690, colX: [98, 207, 316, 425, 534, 643, 751, 860, 969, 1078], rowY: [439, 529, 618], cell: [109, 89], key: [72, 42], fs: 25, ls: 16, up: 16, ctlX: [643, 751, 860, 969], ctlY: 350, ctlCell: [108, 100],
+  padX: [1203, 1312, 1421, 1530], padY: [208, 308, 408, 508, 607], padCell: [109, 100], padKey: [83, 63], padFs: 36, padLs: 21, exe: [1475, 188],
+  at: { plug: [712, -13, 428, 14], bezel: [52, 23, 1080, 239], window: [92, 57, 1000, 170], glass: [135, 77, 535, 130], modes: [687, 82, 387, 121], beige: [52, 281, 534, 108], blue: [586, 281, 546, 108], power: [183, 320, 103, 56], pl: [183, 294, 103, 20, 15], po: [296, 337, 80, 22, 15], shift: [1014, 339, 110, 24, 19],
+    casio: [1280, 40, 288, 36, 37], pc: [1280, 78, 288, 26, 24], name: [1280, 106, 288, 40, 37], wheel: [1615, 90, 12, 120] }, modesFs: 17, rules: [[48, 484, 1088, 2], [48, 573, 1088, 2], [1023, 584, 2, 68]], wrules: [[697, 281, 2, 108], [805, 281, 2, 108], [914, 281, 2, 108]] };
+const TALL = { W: 800, H: 1590, colX: Array.from({ length: 10 }, (_, i) => 62 + i * 75), rowY: [678, 806, 934], cell: [75, 128], key: [60, 64], fs: 33, ls: 18, up: 18, ctlX: [336, 450, 564, 678], ctlY: 545, ctlCell: [113, 122],
+  padX: [120, 307, 493, 680], padY: [1082, 1192, 1302, 1412, 1522], padCell: [187, 110], padKey: [142, 70], padFs: 44, padLs: 25, exe: [586.5, 329],
+  at: { plug: [430, -12, 300, 14], bezel: [24, 106, 752, 372], window: [44, 124, 712, 336], glass: [60, 140, 680, 165], modes: [60, 324, 680, 120], beige: [24, 490, 250, 110], blue: [274, 490, 502, 110], power: [52, 534, 116, 54], pl: [52, 504, 116, 22, 20], po: [178, 549, 90, 24, 20], shift: [723, 534, 50, 22, 15],
+    casio: [476, 18, 296, 44, 46], pc: [24, 34, 380, 40, 31], name: [476, 62, 296, 40, 38], wheel: [798, 170, 12, 120] }, modesFs: 23, rules: [[24, 742, 752, 2], [24, 870, 752, 2], [699, 890, 2, 92]], wrules: [[392, 490, 2, 110], [506, 490, 2, 110], [620, 490, 2, 110]] };
+const CASE = {
+  el: $('#pb'), keys: {}, parts: {}, lay: null, k: 1,
+  build() {
+    const P = (n, cls, ...kids) => { const el = h('div', { class: 'at ' + cls, 'aria-hidden': 'true' }, ...kids); this.parts[n] = el; return el; };
+    const ink = (n, cls, text) => P(n, 'ink ' + cls, h('span', { text }));
+    const cell = (n, t) => h('div', {}, h('b', { text: n }), h('span', { text: t })), modes = [['7', 'PRT ON'], ['8', 'PRT OFF'], null, ['4', 'DEG'], ['5', 'RAD'], ['6', 'GRA'], ['1', 'WRT'], ['2', 'TRACE ON'], ['3', 'TRACE OFF'], ['0', 'RUN'], ['·', 'EXT'], 0];
+    const cv = h('canvas', { role: 'img', 'aria-label': 'Display' }); LCD.init(cv); const glass = P('glass', 'glass', cv); glass.removeAttribute('aria-hidden');
+    this.el.append(P('plug', 'plug'), h('div', { class: 'body', 'aria-hidden': 'true' }), P('bezel', 'bezel'), P('window', 'window'), glass,
+      P('modes', 'modes', ...modes.map(m => m ? cell(...m) : h('div', { class: m === null ? 'bars' : null }, m === 0 && h('span', { text: '◄ MODE' })))),
+      P('beige', 'beige'), P('blue', 'blue'), ink('pl', 'm', 'POWER'), ink('po', '', '► ON'), ink('shift', 'red', 'SHIFT'), ink('casio', 'r casio', 'CASIO'), ink('pc', 'r red', 'PERSONAL COMPUTER'), ink('name', 'r', 'PB-100'));
+    this.lines = []; for (let i = 0; i < 6; i++) { const l = h('div', { class: 'at ' + (i < 3 ? 'rule' : 'wrule'), 'aria-hidden': 'true' }); this.lines.push(l); this.el.append(l); }
+    this.power = h('button', { class: 'at power', type: 'button', role: 'switch', 'aria-label': 'Power', onclick: () => { if (M.on || M.auto) M.powerOff(); else M.powerOn(); kick(); } }, h('i')); this.parts.power = this.power;
+    this.wheel = h('div', { class: 'at wheel', role: 'slider', tabindex: '0', 'aria-label': 'Display contrast', 'aria-valuemin': '0', 'aria-valuemax': '100' }); this.parts.wheel = this.wheel;
+    this.el.append(this.power, this.wheel);
+    // three control keys and [S]
+    for (const id of ['MODE', 'LEFT', 'RIGHT', '@S']) this.key(id, '', '', id === '@S' ? 'shiftkey' : '');
+    for (const row of ROWS) for (const id of row) this.key(id, KW[SHIFTED[id]] ? SHIFTED[id] : SHIFTED[id] || '', EXTSHIFT[id] || '');
+    for (const row of PAD) for (const id of row) this.key(id, id === 'AC' ? 'ON' : id === 'DEL' ? 'INS' : /\d/.test(id) ? 'P' + id : SHIFTED[id] || '', '', id === 'AC' || id === 'DEL' ? 'dark orange' : 'dark');
+    this.keys['@S'].querySelector('.cap').style.color = '#b1253b';
+    this.input(); new ResizeObserver(() => this.place()).observe($('#desk')); this.place();
+  },
+  key(id, up, dn, cls = '') {
+    const name = id.replace('@', ''), label = [id === 'S' ? 'S' : SAYKEY[name] || name, up && id !== 'AC' && id !== 'DEL' && up, dn].filter(Boolean).join(', ');
+    const el = h('button', { class: 'key ' + cls, type: 'button', tabindex: '-1', 'aria-label': label, 'data-k': id },
+      up && h('span', { class: 'up' + (id === 'AC' ? ' blk' : '') + (up.length > 4 ? ' nar' : ''), text: up, 'aria-hidden': 'true' }), h('span', { class: 'cap', [CAPS[id] ? 'html' : 'text']: CAPS[id] || name, 'aria-hidden': 'true' }), dn && h('span', { class: 'dn', text: dn, 'aria-hidden': 'true' }));
+    this.keys[id] = el; this.el.append(el);
+  },
+  /** choose the arrangement with the larger keys and put everything in place */
+  place() {
+    const box = $('#desk'), aw = box.clientWidth, full = box.clientHeight; if (!aw || !full) return;
+    const strip = $('#paper'); strip.hidden = !(PREFS.printer && aw > 720 && full > 560); const ah = full - (strip.hidden ? 0 : 142);
+    const kw = Math.min((aw - 36) / WIDE.W, (ah - 40) / WIDE.H, 1.2), kt = Math.min((aw - 14) / TALL.W, (ah - 22) / TALL.H, 1.2), L = 75 * kt > 109 * kw * 1.05 ? TALL : WIDE; this.k = L === TALL ? kt : kw;
+    const st = (el, o) => { for (const n in o) el.style.setProperty('--' + n, o[n]); };
+    st(this.el, { W: L.W, H: L.H, k: this.k, ls: L.ls });
+    for (const n in L.at) { const [x, y, w, hh, fs] = L.at[n]; st(this.parts[n], { x, y, w, h: hh, fs: fs ?? 16 }); this.parts[n].hidden = fs === 0; }
+    st(this.parts.modes, { fs: L.modesFs }); [...L.rules, ...L.wrules].forEach(([x, y, w, hh], i) => st(this.lines[i], { x, y, w, h: hh }));
+    const put = (id, x, y, [cw, ch], [w, hh], fs, ls) => st(this.keys[id], { x, y, cw, ch, w, h: hh, fs: id.length > 2 && !CAPS[id] ? fs * 0.72 : fs, ls });
+    ROWS.forEach((row, j) => row.forEach((id, i) => put(id, L.colX[i], L.rowY[j], L.cell, L.key, L.fs, L.ls)));
+    ['MODE', 'LEFT', 'RIGHT', '@S'].forEach((id, i) => put(id, L.ctlX[i], L.ctlY, L.ctlCell, L === TALL ? [84, 64] : L.key, L.fs, L.ls));
+    PAD.forEach((row, j) => row.forEach((id, i) => { const exe = id === 'EXE'; put(id, exe ? L.exe[0] : L.padX[i], L.padY[j], exe ? [L.padCell[0] * 2, L.padCell[1]] : L.padCell, exe ? [L.exe[1], L.padKey[1]] : L.padKey, L.padFs, L.padLs); }));
+    LCD.size(this.k * L.at.glass[2] / 535); kick();
+  },
+  // ---- pointers ----
+  touch: new Map(), rep: 0,
+  down(id, from) {
+    this.up(from); this.touch.set(from, id); const key = this.keys[id]; if (key) key.classList.add('down');
+    const real = id === '@S' ? 'SHIFT' : id; press(real);
+    if (PREFS.buzz && from[0] === 'p' && navigator.vibrate) navigator.vibrate(8);
+    if (real === 'LEFT' || real === 'RIGHT') { clearTimeout(this.rep); const again = () => { press(real); this.rep = setTimeout(again, 110); }; this.rep = setTimeout(again, 1000); }
+  },
+  up(from) { const id = this.touch.get(from); if (id === undefined) return; this.touch.delete(from); clearTimeout(this.rep); if (this.keys[id] && ![...this.touch.values()].includes(id)) this.keys[id].classList.remove('down'); M.release(id); },
+  clear() { for (const f of [...this.touch.keys()]) this.up(f); },
+  input() {
+    const pb = this.el;
+    pb.addEventListener('pointerdown', e => { const b = e.target.closest('.key'); if (!b || e.button) return; e.preventDefault(); if (b.hasPointerCapture && e.target.releasePointerCapture) try { e.target.releasePointerCapture(e.pointerId); } catch { /* not captured */ } this.down(b.dataset.k, 'p' + e.pointerId); });
+    pb.addEventListener('mousedown', e => { if (e.target.closest('.key')) e.preventDefault(); });      // keep the keyboard focus where it is
+    pb.addEventListener('contextmenu', e => { if (e.pointerType !== 'mouse') e.preventDefault(); });
+    for (const t of ['pointerup', 'pointercancel']) addEventListener(t, e => this.up('p' + e.pointerId));
+    addEventListener('blur', () => this.clear());
+    pb.addEventListener('click', e => { const b = e.target.closest('.key'); if (b && e.detail === 0) { this.down(b.dataset.k, 'a'); setTimeout(() => this.up('a'), 90); } });   // screen readers and switches
+    const set = v => setContrast(Math.max(0, Math.min(1, v))); let y0 = null, c0 = 0;
+    this.wheel.addEventListener('pointerdown', e => { y0 = e.clientY; c0 = PREFS.contrast; this.wheel.setPointerCapture(e.pointerId); });
+    this.wheel.addEventListener('pointermove', e => { if (y0 !== null) set(c0 + (y0 - e.clientY) / 160); });
+    for (const t of ['pointerup', 'pointercancel']) this.wheel.addEventListener(t, () => { y0 = null; });
+    this.wheel.addEventListener('wheel', e => { e.preventDefault(); set(PREFS.contrast - Math.sign(e.deltaY) * 0.04); }, { passive: false });
+    this.wheel.addEventListener('keydown', e => { const d = { ArrowUp: 0.05, ArrowDown: -0.05, ArrowRight: 0.05, ArrowLeft: -0.05 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); set(PREFS.contrast + d); } });
+    addEventListener('keydown', e => this.pcDown(e)); addEventListener('keyup', e => this.up('k' + e.code));
+    addEventListener('paste', e => { if (LAYERS.stack.length) return; const s = e.clipboardData.getData('text'); if (!s) return; e.preventDefault();
+      if (/^\s*(P\d\s*$|\d+\s*\S)/m.test(s) && /\n/.test(s.trim())) SHEETS.importer(s); else { for (const ch of normalise(s.trim().replace(/\s+/g, ' ')).slice(0, LINEMAX)) M.pressChar(ch); kick(); } });
+  },
+  // ---- PC keyboard ----
+  PC: { Enter: 'EXE', Escape: 'AC', Delete: 'DEL', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT', F1: '@S', F2: 'MODE', F3: 'ANS', F4: 'STOP', Pause: 'STOP', ' ': 'SPC', '\\': 'EXP' },
+  PCCHAR: { '|': 'π', '^': '↑', '~': '≠', '{': '≤', '}': '≥' },
+  pcDown(e) {
+    const altGr = e.getModifierState('AltGraph'); if (LAYERS.stack.length || (e.ctrlKey && !altGr) || e.metaKey || e.isComposing) return;
+    const t = document.activeElement, ctl = t && t !== document.body && !t.classList.contains('key');
+    if (ctl && (e.key === 'Enter' || e.key === ' ') && t.matches('a, button')) return;                // the bar and the switch keep their own keys
+    const k = e.key, up = k.length === 1 ? k.toUpperCase() : k; let id = this.PC[k];
+    if (!id && e.altKey && k.length === 1 && !altGr) return;
+    if (!id && /^[A-Z0-9.+\-*/=]$/.test(up)) id = up;
+    if (id === 'E' && !M.fresh && M.cur === M.buf.length && /(^|[^A-Z\d.])[\d.]+$/.test(M.buf) && !(M.mode === 'WRT' && /^\d+$/.test(M.buf)) && M.buf.split('"').length % 2) id = 'EXP';   // 1E5 typed on a PC means the exponent
+    if (e.repeat) { if (id || k === 'Backspace') e.preventDefault(); if (id === 'LEFT' || id === 'RIGHT') press(id); else if (k === 'Backspace') this.rubout(); return; }
+    if (id) { e.preventDefault(); if (ctl) t.blur(); this.down(id, 'k' + e.code); clearTimeout(this.rep); return; }
+    if (k === 'Backspace') { e.preventDefault(); this.rubout(); return; }
+    if (k === 'Insert') { e.preventDefault(); press('SHIFT'); press('DEL'); return; }
+    const ch = k.length === 1 ? this.PCCHAR[k] || ALIAS[k] || k : ''; if (!ch || !CODE.has(ch)) return;
+    e.preventDefault(); if (ctl) t.blur(); this.touch.set('k' + e.code, ch); M.pressChar(ch); kick();
+  },
+  rubout() { if (M.cur > 0 && !M.fresh) { press('LEFT'); press('DEL'); } },
+};
+function setContrast(v) { PREFS.contrast = v; LCD.contrast = v; LCD.key = ''; const w = CASE.wheel; w.style.setProperty('--c', v); w.setAttribute('aria-valuenow', Math.round(v * 100)); savePrefs(); kick(); }
+
+// =============================================================================
+// §11 LAYERS
+// =============================================================================
+const LAYERS = {
+  stack: [], want: 0, after: null,                              // want: how deep we have asked to be; history catches up a moment later
+  init() {
+    addEventListener('popstate', e => { const d = (e.state && e.state.pbLayer) || 0; while (this.stack.length > d) this._close(); this.want = Math.min(this.want, d); if (!this.stack.length && this.after) { const f = this.after; this.after = null; f(); } });
+    if (history.state && history.state.pbLayer > 0) history.go(-history.state.pbLayer);
+    this.downAt = 0; this.downIn = null; this.escAt = -1; const bd = $('#sheets .backdrop');
+    document.addEventListener('pointerdown', e => { this.downAt = performance.now(); this.downIn = e.target; }, true);
+    document.addEventListener('click', e => { const t = this.top(); if (!t || !e.isTrusted || e.detail === 0) return;      // a press that began before the sheet opened must not hit it
+      if (!(this.downAt >= t.at && (t.el.contains(this.downIn) || (this.downIn === bd && e.target === bd)))) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+    document.addEventListener('keydown', e => { const t = this.top(); if (e.key === 'Escape') { if (!e.repeat) this.escAt = t ? this.stack.length : -1; return; }
+      if (t && (e.key === 'Enter' || e.key === ' ') && e.repeat && performance.now() - t.at < 1500 && !e.target.matches('textarea')) e.preventDefault(); }, true);
+    document.addEventListener('keyup', e => { if (e.key === 'Escape' && this.stack.length && this.escAt === this.stack.length) this.back(); });
+    bd.addEventListener('click', () => this.back());
+  },
+  top() { return this.stack[this.stack.length - 1]; },
+  open(title, build, o = {}) {
+    CASE.clear(); const el = h('section', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }), body = h('div', { class: 's-body' });
+    const back = h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': 'Back', html: ICON.back, onclick: () => this.back() });
+    el.append(h('div', { class: 's-head' }, back, h('h2', { text: title })), body); $('#sheets').append(el);
+    const layer = { el, body, at: performance.now(), prev: performance.now() - this.downAt < 800 && !this.stack.length ? null : document.activeElement, onClose: o.onClose, draw: () => {                                              // rebuild in place, keeping scroll position and focus
+      const ctl = () => [...body.querySelectorAll('button, input, textarea')], y = body.scrollTop, i = ctl().indexOf(document.activeElement);
+      body.replaceChildren(); build(body, layer); body.scrollTop = y; if (i >= 0) (ctl()[i] || back).focus({ preventScroll: true }); } };
+    this.stack.push(layer); this.want = this.stack.length; history.pushState({ pbLayer: this.want }, ''); build(body, layer); this.apply();
+    requestAnimationFrame(() => back.focus({ preventScroll: true })); return layer;
+  },
+  back() { if (this.want > 0) { this.want--; history.back(); } },
+  closeAll(then) { if (!this.want) { if (then) then(); return; } this.after = then || null; const n = this.want; this.want = 0; history.go(-n); },
+  _close() { const l = this.stack.pop(); if (!l) return; if (l.onClose) l.onClose(); l.el.remove(); this.apply(); const t = this.top(); if (t) { t.at = Math.min(t.at, performance.now()); t.draw(); }
+    if (l.prev && document.contains(l.prev)) l.prev.focus({ preventScroll: true }); kick(); },
+  apply() { const n = this.stack.length; $('#sheets').classList.toggle('on', n > 0); this.stack.forEach((l, i) => { l.el.hidden = i !== n - 1; }); $('#app').inert = n > 0; },
+};
+
+// =============================================================================
+// §12 SHEETS
+// =============================================================================
+const btn = (text, onclick, cls = '', icon) => { const b = h('button', { class: 'btn ' + cls, type: 'button', onclick, html: icon }); b.append(h('span', { text })); return b; };
+const iconBtn = (label, icon, onclick) => h('button', { class: 'btn icon ghost', type: 'button', 'aria-label': label, title: label, html: icon, onclick });
+const swtch = (title, note, on, change) => h('button', { class: 'sw', type: 'button', role: 'switch', 'aria-checked': String(on), onclick: change }, h('span', { class: 'tx' }, h('b', { text: title }), h('small', { text: note })), h('span', { class: 'tr', 'aria-hidden': 'true' }));
+/** change the machine's memory from outside: whatever runs is stopped, and Undo puts everything back */
+function changeMemory(text, change) { const before = M.save(); change(); settle(); toast(text, () => { M.load(before); settle(); const t = LAYERS.top(); if (t) t.draw(); }); }
+function settle() { const on = M.on; M.kill(); if (M.mode === 'WRT') M.showAreas(); else M.ready(); M.on = on; saveMachine(); kick(); }
+const DRAFT = {};                                               // text of areas that could not be stored yet
+const allText = () => (M.extra ? 'DEFM ' + M.extra + '\n\n' : '') + M.prog.map((p, i) => p.length ? 'P' + i + '\n' + listing(p) + '\n' : '').filter(Boolean).join('\n');
+/** puts a parsed listing in memory; returns a message if it does not fit */
+function storeListing(r, whole) {
+  const areas = Object.keys(r.areas).map(Number), next = M.prog.slice(); for (const a of areas) next[a] = r.areas[a]; if (whole !== undefined && !areas.length) next[whole] = [];
+  const extra = r.extra ?? M.extra, left = RAM[M.kind] - extra * 8 - M.used(next);
+  if (26 + extra > MAXVARS[M.kind] || left < 0) return `This needs ${Math.max(-left, (26 + extra - MAXVARS[M.kind]) * 8)} steps more than there are. ${M.or1 ? 'Clear another area first.' : 'Clear another area, or fit the OR-1 RAM pack under Accessories.'}`;
+  changeMemory(areas.length ? 'Stored in ' + areas.map(a => 'P' + a).join(', ') + '.' : 'P' + whole + ' cleared.', () => { M.prog = next; M.setExtra(extra); }); return '';
+}
+const problems = r => h('div', { class: 'bad', role: 'alert' }, h('b', { text: 'Not stored. These lines need a correction:' }), r.errors.slice(0, 6).map(e => h('div', { text: `Row ${e.row}: ${e.why}. ${e.text.slice(0, 40)}` })), r.errors.length > 6 && h('div', { text: `and ${r.errors.length - 6} more` }));
+const codeBox = (text, label) => h('textarea', { class: 'code', spellcheck: 'false', autocapitalize: 'characters', autocomplete: 'off', autocorrect: 'off', wrap: 'off', 'aria-label': label, text });
+const SHEETS = {
+  programs() {
+    LAYERS.open('Programs', body => {
+      const list = h('ul', { class: 'list' }); M.prog.forEach((p, i) => { const n = M.used([p]);
+        list.append(h('li', {}, h('button', { class: 'go', type: 'button', onclick: () => this.area(i) }, h('span', { class: 'tag', text: 'P' + i }), h('span', { class: 'tx' }, h('span', { text: p.length ? `${p.length} line${p.length > 1 ? 's' : ''}` : 'Empty' }), p.length && h('small', { text: listLine(p[0]) })), h('span', { class: 'num', text: p.length ? n + ' steps' : '' })))); });
+      body.append(h('p', { class: 'dim', text: `${M.free()} steps free, ${M.vars.length} variables.` }), h('div', { class: 'row' }, btn('Samples', () => this.samples(), 'main'), btn('Import a listing', () => this.importer(''))), list,
+        h('div', { class: 'row' }, btn('Export all', () => { if (!M.used()) toast('There is no program to export.'); else saveFile('pb100-programs.txt', allText(), 'text/plain'); }), btn('Clear all', () => { if (M.used()) { changeMemory('All programs cleared.', () => { M.prog = M.prog.map(() => []); }); LAYERS.top().draw(); } })));
+    });
+  },
+  area(i) {
+    let box, old, done = false;
+    /** stores the text; returns what is wrong with it, or null */
+    const store = () => { const r = parseListing(box.value, i); if (r.errors.length) return problems(r); const why = storeListing(r, i); if (why) return h('div', { class: 'bad', role: 'alert', text: why }); delete DRAFT[i]; done = true; return null; };
+    LAYERS.open('Program area P' + i, body => {
+      old = listing(M.prog[i]); box = codeBox(DRAFT[i] ?? old, 'Listing of P' + i); const msg = h('div');
+      const save = then => { if (box.value !== old || DRAFT[i] !== undefined) { const p = store(); msg.replaceChildren(...(p ? [p] : [])); if (p) return; } done = true; LAYERS.closeAll(then); };
+      body.append(h('p', { class: 'dim', text: 'One numbered line per row. The exponent key is written as E between digits (1E5), the power arrow as ^ or ↑, and <=, >=, <> are understood.' }), msg, box,
+        h('div', { class: 'row' }, btn('Store', () => save(), 'main'), btn('Store and run', () => save(() => { if (!M.on) M.powerOn(); if (M.mode === 'WRT' || M.err) { M.kill(); M.mode = 'RUN'; } M.area = i; M.start(i); kick(); })), btn('Copy', () => copy(box.value))));
+    }, { onClose: () => { if (done || box.value === old) return; const p = store(); if (p) { DRAFT[i] = box.value; toast(`P${i} was not stored yet. Your text is waiting in the editor.`); } } });
+  },
+  importer(text) {
+    LAYERS.open('Import a listing', body => {
+      const box = codeBox(text, 'Listing to import'), msg = h('div'), pick = h('div', { class: 'seg', role: 'group', 'aria-label': 'Program area' }); let a = Math.max(0, M.prog.findIndex(p => !p.length));
+      const draw = () => pick.replaceChildren(...M.prog.map((p, i) => h('button', { type: 'button', 'aria-pressed': String(i === a), 'aria-label': 'P' + i + (p.length ? ', in use' : ', empty'), text: 'P' + i, style: 'padding:0 11px', onclick: () => { a = i; draw(); pick.children[i].focus(); } }))); draw();
+      body.append(h('p', { text: 'Paste or type a PB-100 listing. A row with only P0 to P9 starts another area, and DEFM with a number sets the extra variables.' }), msg, box, h('p', { class: 'dim', style: 'margin:14px 0 6px', text: 'Area for lines without a P heading (an existing program there is replaced):' }), h('div', { style: 'overflow-x:auto' }, pick),
+        h('div', { class: 'row' }, btn('Store', () => { const r = parseListing(box.value, a); if (!r.errors.length && !Object.keys(r.areas).length) { msg.replaceChildren(h('div', { class: 'bad', role: 'alert', text: 'There is no numbered line in this text.' })); return; }
+          const why = r.errors.length ? problems(r) : storeListing(r); if (why) { msg.replaceChildren(why.nodeType ? why : h('div', { class: 'bad', role: 'alert', text: why })); body.scrollTop = 0; return; } for (const n in r.areas) delete DRAFT[n]; LAYERS.back(); }, 'main'), btn('Open a file', () => pickFile('.txt,.bas,text/plain', t => { box.value = t; }))));
+    });
+  },
+  samples() {
+    LAYERS.open('Samples', body => { body.append(h('p', { text: 'Short programs written for this simulator. Read them on the PB-100 with LIST, or change them in the editor.' }),
+      h('ul', { class: 'list' }, SAMPLES.map(s => h('li', {}, h('button', { class: 'go', type: 'button', onclick: () => this.sample(s) }, h('span', { class: 'tx' }, h('b', { text: s.name }), h('small', { text: s.note }))))))); });
+  },
+  sample(s) {
+    LAYERS.open(s.name, body => { const free = M.prog.findIndex(p => !p.length), a = free < 0 ? 9 : free, r = parseListing(s.text, a);
+      body.append(h('p', { text: s.about }), h('pre', { class: 'eg', text: listing(r.areas[a]) }), h('div', { class: 'row' },
+        btn('Put in P' + a, () => { const why = storeListing(r); if (why) toast(why); else LAYERS.closeAll(() => toast(`${s.name} is in P${a}. Press the red S key, then ${a}, to run it.`)); }, 'main'))); });
+  },
+  accessories() {
+    LAYERS.open('Accessories', body => {
+      const again = () => LAYERS.top().draw();
+      body.append(swtch('OR-1 RAM pack', M.or1 ? 'Fitted: 1568 steps' : '1024 more steps. Fitting or removing it resets the memory.', M.or1, () => { changeMemory(M.or1 ? 'RAM pack removed and memory reset.' : 'RAM pack fitted and memory reset.', () => { const on = !M.or1; M.allReset(); M.or1 = on; }); again(); }),
+        swtch('FP-12 printer', 'MODE 7 prints results and LIST, MODE 8 stops printing.', PREFS.printer, () => { PREFS.printer = !PREFS.printer; savePrefs(); CASE.place(); again(); }));
+      if (PREFS.printer) body.append(h('pre', { class: 'roll', tabindex: '0', 'aria-label': 'Printer paper', text: PAPER.join('\n') || 'No paper used yet.' }), h('div', { class: 'row' }, btn('Copy paper', () => copy(PAPER.join('\n'))), btn('Tear off', () => { const old = PAPER.splice(0); drawPaper(); again(); toast('Paper torn off.', () => { PAPER.unshift(...old); drawPaper(); const t = LAYERS.top(); if (t) t.draw(); }); })));
+      body.append(swtch('FA-3 cassette interface', 'SAVE, LOAD, SAVE A, LOAD A, VER, PUT and GET use the tape below.', PREFS.tape, () => { PREFS.tape = !PREFS.tape; savePrefs(); again(); }));
+      if (PREFS.tape) {
+        const KIND = { PF: 'Program', AF: 'All programs', DF: 'Data' };
+        if (TAPES.length) body.append(h('ul', { class: 'list' }, TAPES.map((f, i) => h('li', {}, h('div', { class: 'go', style: 'cursor:default' }, h('span', { class: 'tag', text: f.kind }), h('span', { class: 'tx' }, h('b', { text: f.name || 'No name' }), h('small', { text: KIND[f.kind] + ', ' + new Date(f.at).toLocaleString() }))),
+          iconBtn('Erase ' + (f.name || 'recording'), ICON.bin, () => { TAPES.splice(i, 1); saveTapes(); again(); toast('Recording erased.', () => { TAPES.splice(i, 0, f); saveTapes(); const t = LAYERS.top(); if (t) t.draw(); }); }))).reverse()));
+        else body.append(h('p', { class: 'dim', text: 'The tape is empty. Type SAVE "NAME" and press EXE to record the program in the current area.' }));
+        body.append(h('div', { class: 'row' }, btn('Export tape', () => { if (!TAPES.length) toast('The tape is empty.'); else saveFile('pb100-tape.json', JSON.stringify({ format: 'pb100-tape', v: 1, files: TAPES }), 'application/json'); }), btn('Import tape', () => pickFile('.json,application/json', t => {
+          let d; try { d = JSON.parse(t); } catch { d = null; } const ok = d && d.format === 'pb100-tape' && Array.isArray(d.files) ? d.files.filter(validTape) : [];
+          if (!ok.length) { toast('That file is not a PB-100 tape.'); return; } TAPES.push(...ok); saveTapes(); again(); toast(`${ok.length} recording${ok.length > 1 ? 's' : ''} added.`); }))));
+      }
+    });
+  },
+  settings() {
+    LAYERS.open('Settings', body => {
+      const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Speed' }), draw = () => seg.replaceChildren(...SPEEDS.map(n => h('button', { type: 'button', 'aria-pressed': String(M.speed === n), text: n === 1 ? 'Original' : n + '×', onclick: () => { M.speed = PREFS.speed = n; savePrefs(); draw(); $('[aria-pressed="true"]', seg).focus(); } }))); draw();
+      const range = h('input', { type: 'range', min: '0', max: '100', 'aria-label': 'Display contrast', value: String(Math.round(PREFS.contrast * 100)) }); range.addEventListener('input', () => setContrast(range.value / 100));
+      body.append(h('h3', { text: 'Speed' }), h('p', { text: 'Original runs programs as slowly as the real PB-100, which games and delay loops count on.' }), seg,
+        h('h3', { text: 'Display contrast' }), h('p', { text: 'The same as the wheel on the right edge of the case.' }), range, h('h3', { text: 'Keys' }),
+        navigator.vibrate ? swtch('Vibrate on key press', 'For phones and tablets.', PREFS.buzz, () => { PREFS.buzz = !PREFS.buzz; savePrefs(); LAYERS.top().draw(); }) : h('p', { class: 'dim', text: 'This device has no vibration.' }),
+        h('h3', { text: 'ALL RESET' }), h('p', { text: 'The button on the back of the case. It erases all programs and variables.' }), btn('Press ALL RESET', () => changeMemory('Memory reset.', () => M.allReset())));
+    });
+  },
+  guide() { LAYERS.open('Guide', body => { body.innerHTML = GUIDE; }); },
+};
+const validTape = f => f && ['PF', 'AF', 'DF'].includes(f.kind) && typeof f.name === 'string' && (f.kind === 'PF' ? okProg(f.prog) : f.kind === 'AF' ? Array.isArray(f.progs) && f.progs.length === 10 && f.progs.every(okProg) : Array.isArray(f.data) && f.data.every(x => typeof x === 'string' ? x.length <= 7 : x === 0 || (Array.isArray(x) && x.length === 3 && x.every(Number.isFinite))));
+const okProg = p => Array.isArray(p) && p.every(l => Array.isArray(l) && l.length > 1 && l[0] >= 1 && l[0] <= 9999 && l.slice(1).every(x => x === COLON || KWTEXT[x] || (Number.isInteger(x) && x >= 0 && x < 0x7A && CHARS[x] !== NUL)));
+const GUIDE = `
+<h3>First steps</h3>
+<p>The display shows <code>READY P0</code>. Type a calculation and press <kbd>EXE</kbd>. <kbd>AC</kbd> clears the display and any error.</p>
+<pre class="eg">2+3*SIN 30    EXE    →  3.5</pre>
+<p>The red <kbd>S</kbd> key gives the red sign above the next key you press: <kbd>S</kbd> then <kbd>L</kbd> types <code>PRINT</code>. Words that have no key, such as <code>SIN</code>, <code>INT</code> or <code>VAC</code>, are typed letter by letter.</p>
+<h3>Write and run a program</h3>
+<p>Press <kbd>MODE</kbd> <kbd>1</kbd> to write. The small digits show the steps left, and the blinking number is the current program area. Type each line and end it with <kbd>EXE</kbd>.</p>
+<pre class="eg">10 INPUT "R",R
+20 PRINT "AREA";π*R*R
+30 GOTO 10</pre>
+<p>Press <kbd>MODE</kbd> <kbd>0</kbd> to go back, then <kbd>S</kbd> <kbd>0</kbd> to run area P0, or type <code>RUN</code>. After each <code>PRINT</code> the sign STOP lights up and the program waits for <kbd>EXE</kbd>. <kbd>AC</kbd> ends a program that is running; in a question or a STOP, use <kbd>MODE</kbd> <kbd>0</kbd>.</p>
+<p>To change a line, write it again, or type <code>LIST 20</code> in MODE 1: move with the arrows, type over, <kbd>DEL</kbd> removes, <kbd>S</kbd> <kbd>DEL</kbd> makes room. A line number alone deletes the line. <code>CLEAR</code> empties the area.</p>
+<h3>Modes</h3>
+<table class="t"><tr><th>MODE 0, 1</th><td>Run, write programs</td></tr><tr><th>MODE 2, 3</th><td>Trace on, off: stops after every line</td></tr><tr><th>MODE 4, 5, 6</th><td>Angles in degrees, radians, gradients</td></tr><tr><th>MODE 7, 8</th><td>Printer on, off (fit the FP-12 first)</td></tr><tr><th>MODE .</th><td>EXT: lower-case letters, and with S the brown signs below the keys</td></tr></table>
+<h3>The language</h3>
+<table class="t">
+<tr><th>Statements</th><td><code>PRINT INPUT IF GOTO GOSUB RETURN FOR TO STEP NEXT STOP END VAC SET MODE PUT GET</code></td></tr>
+<tr><th>By hand only</th><td><code>RUN LIST CLEAR DEFM SAVE LOAD VER</code>, and with A for all areas: <code>LIST A CLEAR A SAVE A LOAD A</code></td></tr>
+<tr><th>Functions</th><td><code>SIN COS TAN ASN ACS ATN LOG LN EXP SQR INT FRAC ABS SGN RND(x,y) RAN# π</code></td></tr>
+<tr><th>Strings</th><td><code>LEN(A$) VAL(A$) MID(m,n) KEY</code>. <code>MID</code> reads the 30 character variable <code>$</code>; the others hold 7.</td></tr>
+<tr><th>IF</th><td><code>IF A>B THEN 100</code> jumps. <code>IF A>B;PRINT A</code> does the rest of the line.</td></tr>
+<tr><th>Variables</th><td>A to Z. <code>A$</code> and <code>A</code> share one place, and <code>A(1)</code> is the same as <code>B</code>. <code>DEFM 10</code> adds ten more for 80 steps.</td></tr>
+<tr><th>Other area</th><td><code>GOTO #3</code> and <code>GOSUB #3</code> go to program area P3.</td></tr>
+<tr><th>Number format</th><td><code>SET F2</code> two decimals, <code>SET E4</code> four digits, <code>SET N</code> normal</td></tr></table>
+<h3>Errors</h3>
+<table class="t"><tr><th>ERR1</th><td>Memory full, or expression too deep</td></tr><tr><th>ERR2</th><td>The text cannot be understood</td></tr><tr><th>ERR3</th><td>Impossible calculation or number too large</td></tr><tr><th>ERR4</th><td>GOTO or GOSUB to a line that does not exist</td></tr><tr><th>ERR5</th><td>Value outside the allowed range</td></tr><tr><th>ERR6</th><td>Number read as text or the reverse, or no such variable</td></tr><tr><th>ERR7</th><td>RETURN without GOSUB, NEXT without FOR, or too many inside each other</td></tr><tr><th>ERR9</th><td>Printer or tape missing, or recording not found</td></tr></table>
+<h3>With a computer keyboard</h3>
+<p>Type letters, digits and signs directly, and paste listings with Ctrl+V.</p>
+<table class="t"><tr><th><kbd>Enter</kbd> <kbd>Esc</kbd></th><td>EXE, AC</td></tr><tr><th><kbd>Backspace</kbd> <kbd>Del</kbd> <kbd>Ins</kbd></th><td>Remove before the cursor, DEL, INS</td></tr><tr><th><kbd>F1</kbd> <kbd>F2</kbd> <kbd>F3</kbd> <kbd>F4</kbd></th><td>S, MODE, ANS, STOP</td></tr><tr><th><kbd>\\</kbd> <kbd>|</kbd> <kbd>^</kbd></th><td>Exponent key, π, ↑ (power). An E typed after a digit is the exponent too.</td></tr><tr><th><kbd>{</kbd> <kbd>}</kbd> <kbd>~</kbd></th><td>≤, ≥, ≠</td></tr></table>
+<h3>Where it may differ</h3>
+<p>The simulator follows the instruction manual and measured loop times. These parts are not documented and are estimates: the order of the RAN# numbers, the time of statements other than FOR and NEXT, and the scrolling speed. Tapes load faster than real ones.</p>
+<p class="dim">An independent simulator, not connected with Casio. The ROM of the PB-100 is not used.</p>`;
+
+// =============================================================================
+// §13 SAMPLES
+// =============================================================================
+const SAMPLES = [
+  { name: 'Hurdles', note: 'Jump with any key', about: 'You are ♠, running to the right. Tap any letter or digit key to jump over each △. Press EXE after the score to run again.', text: `10 B=0:J=0:S=0:$="            "
+20 A$=" ":IF RAN#<.3;IF S>B+3;A$="△":B=S
+30 $=MID(2)+A$
+40 IF J>0;J=J-1:GOTO 60
+50 IF KEY≠"";J=3
+60 D$=MID(3,1):C$="♠":IF J>0;C$="°"
+70 PRINT CSR 0;MID(1,2);C$;MID(4);
+80 IF D$="△";IF J=0 THEN 110
+90 S=S+1:GOTO 20
+110 PRINT CSR 2;"×";:FOR I=1 TO 150:NEXT I
+120 PRINT :PRINT "SCORE";S:GOTO 10` },
+  { name: 'Quick Draw', note: 'Test your reaction', about: 'Wait for the heart, then hit any letter or digit. Lower is faster, and H keeps the best time. Press EXE after each message.', text: `10 PRINT "WAIT...";:FOR I=0 TO RAN#*300+100:NEXT I
+20 IF KEY≠"";PRINT :PRINT "TOO SOON":GOTO 10
+30 PRINT :PRINT "NOW! ♥";:T=0
+40 T=T+1:IF KEY="";GOTO 40
+50 PRINT :PRINT "TIME";T
+60 IF H=0;H=T
+70 IF T<H;H=T
+80 PRINT "BEST";H:GOTO 10` },
+  { name: 'Moon Landing', note: 'Save fuel, land softly', about: 'H is the height, V the speed towards the ground. Each turn, type how much fuel to burn: 5 holds your speed, more slows you down. Touch down at 5 or less.', text: `10 H=200:V=20:F=90
+20 PRINT "H";INT H;" V";INT V
+30 PRINT "FUEL";F;:INPUT B
+40 IF B<0;B=0
+50 IF B>F;B=F
+60 F=F-B:W=V+5-B:H=H-(V+W)/2:V=W
+70 IF H>0 THEN 20
+80 IF V≤5;PRINT "LANDED! V";V:GOTO 10
+90 PRINT "CRASH!  V";V:GOTO 10` },
+  { name: 'Guess It', note: 'Find a number from 1 to 99', about: 'The PB-100 thinks of a number. Type your guess and press EXE.', text: `10 N=INT (RAN#*99)+1:T=0
+20 INPUT "1-99",A:T=T+1
+30 IF A<N;PRINT "HIGHER";:GOTO 60
+40 IF A>N;PRINT "LOWER";:GOTO 60
+50 PRINT "YES! TRIES";T:GOTO 10
+60 FOR I=1 TO 99:NEXT I:PRINT :GOTO 20` },
+  { name: 'Day of the Week', note: 'For any date since 1582', about: 'Type the year, month and day, each followed by EXE. Try 1969, 7, 20.', text: `10 INPUT "YEAR",Y,"MONTH",M,"DAY",D
+20 IF M<3;M=M+12:Y=Y-1
+30 W=D+INT (13*(M+1)/5)+Y+INT (Y/4)-INT (Y/100)+INT (Y/400)
+40 W=W-7*INT (W/7)
+50 $="SATSUNMONTUEWEDTHUFRI"
+60 PRINT MID(W*3+1,3):GOTO 10` },
+  { name: 'Prime Factors', note: 'Takes a number apart', about: 'Type a whole number and watch the factors scroll past. 1001 gives 7, 11 and 13.', text: `10 INPUT "NUMBER",N:D=2:PRINT "=";
+20 IF D*D>N THEN 50
+30 IF FRAC (N/D)=0;PRINT D;:N=N/D:GOTO 20
+40 D=D+1:IF D>3;D=D+1
+45 GOTO 20
+50 PRINT N:GOTO 10` },
+];
+
+// =============================================================================
+// §14 BOOT
+// =============================================================================
+const PREFS = { speed: 1, contrast: 0.55, buzz: true, printer: false, tape: false, ...STORE.get('prefs', {}) };
+const listOf = k => { const v = STORE.get(k, []); return Array.isArray(v) ? v : []; };
+const TAPES = listOf('tapes').filter(validTape), PAPER = listOf('paper').map(String);
+const savePrefs = () => STORE.set('prefs', PREFS), saveTapes = () => STORE.set('tapes', TAPES);
+const drawPaper = () => { STORE.set('paper', PAPER); const p = $('#paper'); $('pre', p).textContent = PAPER.slice(-60).join('\n'); p.scrollTop = p.scrollHeight; };
+const M = new PB100({
+  get printer() { return PREFS.printer; }, get tape() { return PREFS.tape; },
+  print(text) { for (let i = 0; i < Math.max(1, text.length); i += 20) PAPER.push(toPlain(text.slice(i, i + 20))); if (PAPER.length > 400) PAPER.splice(0, PAPER.length - 400); drawPaper(); },
+  tapeSave(f) { TAPES.push({ ...f, at: Date.now() }); if (TAPES.length > 200) TAPES.shift(); saveTapes(); },
+  tapeFind: (kinds, name) => TAPES.findLast(f => kinds.includes(f.kind) && (!name || f.name === name)) || null,
+  changed() { saveSoon(); },
+});
+let saveTimer = 0;
+const saveMachine = () => { clearTimeout(saveTimer); saveTimer = 0; STORE.set('state', M.save()); };
+const saveSoon = () => { if (!saveTimer) saveTimer = setTimeout(saveMachine, 400); };
+function press(id) { M.press(id); if (id === 'EXE' || id === 'AC') saveSoon(); kick(); }
+
+let raf = 0, timer = 0, last = performance.now(), said = '', wasOn = true;
+function kick() { if (raf) return; clearTimeout(timer); raf = requestAnimationFrame(frame); }
+function frame(now) {
+  raf = 0; const real = Math.max(0, now - last), busy = M.gen && !M.wait; last = now;
+  try { M.tick(busy ? Math.min(real, 100) : real); } catch (e) { console.error(e); }
+  const v = M.view(), moving = LCD.draw(v, Math.min(real, 100), now % 1000 < 500);
+  const lever = String(M.on || M.auto); if (CASE.power.getAttribute('aria-checked') !== lever) CASE.power.setAttribute('aria-checked', lever);   // after auto power off the switch still stands at ON
+  if (v.on !== wasOn) { if (wasOn && M.auto) toast('The PB-100 switched itself off to save its batteries. Press AC.'); wasOn = v.on; }
+  if ((M.gen && !M.wait) || moving) { raf = requestAnimationFrame(frame); return; }
+  const text = v.on ? v.cells.join('').trim() : 'off'; if (text !== said) { said = text; $('canvas', CASE.el).setAttribute('aria-label', 'Display: ' + (text || 'empty')); $('#say').textContent = text; }
+  timer = setTimeout(kick, 502 - now % 500);
+}
+
+const tool = (el, icon, text) => { el.innerHTML = icon; el.append(h('span', { text })); };
+tool($('#games'), ICON.back, 'Games'); tool($('#bProg'), ICON.prog, 'Programs'); tool($('#bAcc'), ICON.acc, 'Accessories'); tool($('#bHelp'), ICON.help, 'Guide'); tool($('#bSet'), ICON.set, 'Settings');
+$('#bProg').addEventListener('click', () => SHEETS.programs()); $('#bAcc').addEventListener('click', () => SHEETS.accessories()); $('#bHelp').addEventListener('click', () => SHEETS.guide()); $('#bSet').addEventListener('click', () => SHEETS.settings());
+M.speed = SPEEDS.includes(PREFS.speed) ? PREFS.speed : 1;
+try { if (!M.load(STORE.get('state', null))) M.allReset(); } catch { M.allReset(); }
+M.powerOn(); LAYERS.init(); CASE.build(); setContrast(PREFS.contrast); drawPaper();
+addEventListener('pagehide', saveMachine);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { CASE.clear(); saveMachine(); } else kick(); });
+</script>
+<script src="parental.js"></script>
+</body>
+</html>
