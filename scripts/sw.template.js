@@ -135,7 +135,8 @@ self.addEventListener('activate', (event) => {
     }
     
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)));
+    // timelessp.github.io also hosts other apps (Procedural Cup Final's Soccer-* caches) and the piper model cache: only old IdleGames caches go
+    await Promise.all(keys.filter((key) => key.startsWith('IdleGames-v') && key !== CACHE_NAME).map((key) => caches.delete(key)));
     await self.clients.claim();
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
@@ -177,7 +178,9 @@ self.addEventListener('fetch', (event) => {
   const handleRequest = async (isNavigation, preloadResponse, request) => {
     const cache = await caches.open(CACHE_NAME);
     const requestPath = new URL(request.url).pathname;
-    const cacheKey = `.${requestPath}`;
+    // the precache list is relative to the app (./assets/...), which lives under /idlegames/ on Pages
+    const scopePath = new URL(self.registration.scope).pathname;
+    const cacheKey = requestPath.startsWith(scopePath) ? `./${requestPath.slice(scopePath.length)}` : `.${requestPath}`;
     const isPinnedStaticAsset = PRECACHE_URL_SET.has(cacheKey)
       && (requestPath.endsWith('.wasm')
         || requestPath.endsWith('.data')

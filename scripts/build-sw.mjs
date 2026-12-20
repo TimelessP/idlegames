@@ -68,8 +68,6 @@ async function removeIfExists(target) {
 }
 
 await removeIfExists(path.join(distDir, 'README.md'));
-// Only an input to build:voice (the commentator voice embedding); no page loads it.
-await removeIfExists(path.join(distDir, 'assets', 'audio', 'commentator-sample-20s.wav'));
 await removeIfExists(path.join(distDir, 'assets', 'vendor', 'tts', 'build.log'));
 await removeIfExists(path.join(distDir, 'assets', 'vendor', 'tts', 'README.md'));
 await removeIfExists(path.join(distDir, 'assets', 'vendor', 'tts', 'espeak-build'));
@@ -80,17 +78,6 @@ const distThumbsDir = path.join(distDir, 'assets', 'thumbnails');
 if (await fileExists(distThumbsDir)) {
   for (const entry of await fs.readdir(distThumbsDir, { withFileTypes: true })) {
     if (entry.name !== 'webp') await removeIfExists(path.join(distThumbsDir, entry.name));
-  }
-}
-
-// Remove non-English Pocket TTS language bundles (keep only english_2026-04)
-const pocketOnnxDir = path.join(distDir, 'assets', 'vendor', 'tts', 'pocket-tts', 'onnx');
-if (await fileExists(pocketOnnxDir)) {
-  const entries = await fs.readdir(pocketOnnxDir, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.isDirectory() && entry.name !== 'english_2026-04') {
-      await fs.rm(path.join(pocketOnnxDir, entry.name), { recursive: true, force: true });
-    }
   }
 }
 
