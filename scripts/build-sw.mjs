@@ -286,6 +286,16 @@ async function ensureFonts() {
     outputDirName: 'finger-paint',
     licenseTarget: 'finger-paint-OFL.txt',
   });
+
+  await writeFontFaceSheet({
+    packageName: 'cabin',
+    family: 'Cabin',
+    weights: [400, 500, 600, 700],
+    filePattern: (weight) => `cabin-latin-${weight}-normal.woff2`,
+    cssFileName: 'cabin.css',
+    outputDirName: 'cabin',
+    licenseTarget: 'cabin-OFL.txt',
+  });
 }
 
 await ensureVendorAssets();
