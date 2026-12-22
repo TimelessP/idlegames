@@ -42,6 +42,43 @@ vv(); addEventListener('resize', vv); if (window.visualViewport) visualViewport.
 - **Phone portrait:** a bottom nav with icon and label, plus a small count line ("3 to review") under the main tab.
 - **Switching on resize:** listen to `matchMedia(...).addEventListener('change', ...)` and call `invalidateSize()` on maps when the layout changes.
 
+## Square screens: choose the layout by measuring it
+
+An unfolded phone is close to square (884×1104, 849×708, 760×720), and so is a tablet in portrait. Rules written for "portrait" and "landscape" fit neither: the tall layout leaves a band of empty space beside the main view, and the wide layout squeezes it under a side panel. Give such screens a third layout, then let the page *measure* which one gives the main view the most room, rather than guessing from breakpoints.
+
+```css
+/* square: two short panels above, the main view across the full width, controls below */
+#app.square { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "top moves" "stage stage" "bot bar"; }
+```
+
+```js
+const LAYOUT = { mode: null,
+  choose(W, H) { const app = $('#app'), can = ['tall'];
+    if (W >= 640) can.push('wide'); if (W >= 660 && H >= 460) can.push('square');   // only where its parts fit at all
+    const size = {}; for (const c of can) { app.className = c; size[c] = this.useful($('#stage').getBoundingClientRect()); }
+    let best = can.reduce((a, c) => size[c] > size[a] ? c : a, can[0]);
+    if (can.includes(this.mode) && size[best] < size[this.mode] * 1.06) best = this.mode;   // hysteresis: no flapping while a window is dragged
+    return best; },
+  useful(r) { return Math.min(r.width, r.height); },   // a square board; for 3D, the size the camera fit gives at this aspect
+  apply() { /* set --app-h from visualViewport, then */ $('#app').className = this.mode = this.choose(innerWidth, innerHeight); /* then resize canvases */ },
+};
+```
+
+- **Measure what the user wants big, not the box.** For a flat board that is the shorter side of the box. For a 3D model the box's shape changes how far the camera must stand back, so score each layout by the size the camera fit gives. The fit is in `../threejs-procedural/SKILL.md`, under Camera. Scoring by the raw box made the square and tall layouts tie, so nothing changed.
+- Switching classes and reading `getBoundingClientRect()` in one task forces a layout but never paints, so nothing flickers.
+- On a short window a panel squeezed above the main view needs a one-line form (a move list that scrolls sideways, say). Write it once for both the tall and the square layouts: `:is(#app.tall, #app.square) .moves { ... }`.
+- What it chose in chess: square at 884×1104, 1104×884, 849×708, 708×849, 800×800, 760×720 and on iPad portrait. Tall at 600×600 and on a folded cover screen (344×882). Wide on laptops and iPad landscape.
+
+## Sheets that fit their content
+
+- **A short sheet is only as tall as its content** (`height: fit-content`, centred), not a full-height panel with a few lines at the top.
+- **A long sheet with one main action docks it.** On a phone, a Start button below a long form is off screen, and people don't know they can scroll to it. Make the action row sticky at the foot of the scroller, on the panel colour with a top border: `.acts.dock { position: sticky; bottom: -22px; margin: 12px -18px -22px; padding: 12px 18px 14px; background: var(--panel); border-top: 1px solid var(--line); }`. The negative bottom and margins equal the scroller's padding.
+- **Choice cards on a narrow screen** (under about 480px): two columns, no pictures, and descriptions hidden except on the chosen card. That card spans the whole row, so the choice still explains itself.
+- **Floating things above the app hide while a sheet is open.** A status pill or caption with a high `z-index` shows through the backdrop. Put a class on `body` while any layer is open, and give those floating things `visibility: hidden` under that class.
+- **Links in sheet text use the accent colour**, not browser blue, which is unreadable on a dark panel.
+- **Colour pickers fire `input` dozens of times a second.** Debounce applying a whole theme from one (about 120 ms), or the page stutters while the user drags.
+
 ## Headers that scroll away
 
 Put the day stepper, filters, search and summary in a `.vhead` inside the scroller, before the list. On a landscape phone this took the visible list from half a card to the whole screen. Keep the top bar slim: desk or name button, a status dot, clock and settings.
@@ -222,7 +259,8 @@ toast('Design reset.', 'info', 8000, { label: 'Undo', fn: () => { STATE.design =
 - **The button keeps its size:** `.toast .act { flex: none; white-space: nowrap; }` and `.toast span { min-width: 0; }`. Otherwise a long message squeezes the button until its label spills out.
 - **Over a sheet:** a toast must not cover the sheet's heading or its Back button. Put it above the sheet when there is room, otherwise at the foot of the screen, and measure again when the sheet changes height (a `ResizeObserver`; a tab change is enough). Measure with `getBoundingClientRect()`, because `offsetTop` ignores transforms.
 - **Keep the last ten in a list** the user can open, for those that went by too quickly. Each one carries its own test of whether it is still true, and is dropped when it isn't. The pattern is in `../game-ui/references/menus.md`, under Notices.
-- **Position per layout:** above the bottom nav on phones; top of the map column on wide screens, clear of legends and controls.
+- **Position per layout:** above the bottom nav on phones; top of the map column on wide screens, clear of legends and controls. Where a side panel sits beside the main view, keep toasts over the main view (`right: calc(var(--side-w) + var(--safe-r))`), not over the panel's buttons.
+- **Opening a sheet clears the toasts on screen.** They stay in the list of recent notices. Otherwise a toast from the last action lands on the sheet's docked button. When one must show at the foot of a sheet, put it above the dock (about 96px up).
 - **Use:** confirmations and events ("Favourite G-ABCD is nearby (2.1 nm)"), never for errors the user must act on. Those go in place, e.g. a banner with a button: "No airfield area is set. [Draw the area]".
 
 ## Accessibility details that came up

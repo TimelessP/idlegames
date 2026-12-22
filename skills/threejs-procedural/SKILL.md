@@ -1,6 +1,6 @@
 ---
 name: threejs-procedural
-description: Build good-looking three.js models, textures, lighting and cameras from code, without loading assets, and avoid the faults that waste whole evenings - lathes that are inside out, NaN vertices that erase a mesh, z-fighting, twisted sweeps, sparkling bump maps, hollows that look like hills, scanlines from ambient occlusion. Comes with a tested modelling kit, a geometry auditor and a stripe-free ambient occlusion pass. Use it whenever you write or debug THREE.js geometry, procedural meshes or textures, LatheGeometry, ExtrudeGeometry, custom BufferGeometry, characters, buildings, terrain or digging, shadows, ambient occlusion (SSAO) or other passes that read the depth buffer, camera easing or frame rate, or when a model is invisible, hollow, dark, flickering, shows its inside, or has odd spikes or streaks, or the screen shows fine lines or bands.
+description: Build good-looking three.js models, textures, lighting and cameras from code, without loading assets, and avoid the faults that waste whole evenings - lathes that are inside out, NaN vertices that erase a mesh, z-fighting, twisted sweeps, sparkling bump maps, hollows that look like hills, scanlines from ambient occlusion. Comes with a tested modelling kit, a geometry auditor and a stripe-free ambient occlusion pass. Use it whenever you write or debug THREE.js geometry, procedural meshes or textures, LatheGeometry, ExtrudeGeometry, custom BufferGeometry, characters, buildings, terrain or digging, shadows and shadow map types, ambient occlusion (SSAO) or other passes that read the depth buffer, camera easing, fitting a camera to a model at any screen shape, frame rate, a `THREE.` deprecation warning in the console, or when a model is invisible, hollow, dark, flickering, shows its inside, or has odd spikes or streaks, or the screen shows fine lines or bands.
 ---
 
 # Procedural three.js
@@ -44,6 +44,8 @@ lathe([[0, .8], [.3, .3], [.42, 0],  [.5, 0], [.4, .35], [0, 1]])   // a bell: i
 - **A symbol sits on the world; a place is made of it.** To make a spot readable, build it from the ground it stands on (a kerb, worn earth, a step), not with a marker laid on top.
 - **Things stand for a reason:** posts under beams, feet under machines, ropes from a real hook to a real peg. People notice the missing one without knowing what they noticed.
 - **Z-fighting:** two surfaces facing the same way must not share a plane. Give parts that meet different thicknesses and offsets on purpose (0.083, 0.079, 0.071, never 0.08 and 0.08).
+- **Draw a profile where it is seen, then extrude through it.** A knight's head is a side view extruded through its thickness. Drawn face-on and turned afterwards, it came out a box. `ExtrudeGeometry` runs from z = 0 to z = depth, so centre it with `translate(0, 0, -depth / 2)` (plus the bevel). Geometry transforms bake in the order you call them: turn a slot, then move it to where it goes.
+- **What leaves a surface lands on the next one.** Pieces taken off a board drop to the table when they pass its edge (blend the height over a short distance), rather than hovering at board height.
 - **Smooth last, protect the joins.** If a form must meet something exactly, build that end in the frame of the thing it meets and keep it out of later smoothing.
 
 When something looks wrong in a clean, geometric way (a straight edge, a regular pattern), suspect geometry before renderer settings. When streaks move with the camera or a lamp, suspect the light.
@@ -62,6 +64,7 @@ When something looks wrong in a clean, geometric way (a straight edge, a regular
 - In a top-down or map view, **light comes from the top of the screen**, always, even as the sun moves across the day. People read relief that way; from below, every hole turns into a bump.
 - Digging and sculpting: holding sets a depth and dragging clears *to that level*. A dab for each sample leaves pockmarks.
 - One key light with shadow, one hemisphere light, an environment. Add others only for a lamp that is in the scene.
+- **Shadow type:** `PCFShadowMap`, softened by `light.shadow.radius` (2 to 3). `PCFSoftShadowMap` was removed in r182; three now falls back with a console warning. `VSMShadowMap` gave moiré on distant terrain in airmail.
 - Fit the shadow camera to what is visible, and update the map only when something moved (`shadowMap.autoUpdate = false`).
 - Anything that should cast a shadow but not be seen (the player's own body in first person) goes on a layer that only the light's camera has.
 
@@ -89,6 +92,16 @@ vec3 P(vec2 u) { u = (floor(u / uPx - .5) + .5) * uPx;   // uPx = 1 / size of th
 - Ease *every* property that moves: position, target, zoom, up. One that jumps spoils the rest. `v = target + (v - target) * Math.exp(-k * dt)`.
 - A drag or a pinch follows the finger exactly, without easing. Take wheel and trackpad events one by one, and zoom about the pointer.
 - Snow, labels or rain on a canvas of their own must follow the camera during a zoom, or the illusion breaks: apply the same transform.
+- **Fit the camera to the model, for any screen shape.** A fixed distance crops the model on a tall phone and leaves it tiny on a square foldable. Pick the few points that must stay in view: the corners of the footprint and the top, not every vertex. Leave out anything allowed to crop, like the piles beside a board. Then search for the distance at which they all project inside the frame. Cache the result by aspect and pitch, and let user zoom multiply it. The same number tells the page layout how big the model will be in each candidate layout (see `web-ui-craft`, layout-theming, "Square screens").
+
+```js
+function fitDistance(T, pts, aspect, pitch, fov, target = new T.Vector3()) {   // pts: THREE.Vector3[]
+  const cam = new T.PerspectiveCamera(fov, aspect, .1, 1000), v = new T.Vector3();
+  const fits = d => { cam.position.set(0, Math.sin(pitch) * d, Math.cos(pitch) * d).add(target); cam.lookAt(target); cam.updateMatrixWorld();
+    return pts.every(p => { v.copy(p).project(cam); return v.z < 1 && Math.abs(v.x) <= .975 && v.y <= .8 && v.y >= -.93; }); };   // .8: room for a status pill at the top
+  let lo = .5, hi = 500; for (let i = 0; i < 28; i++) { const m = (lo + hi) / 2; if (fits(m)) hi = m; else lo = m; } return hi;
+}
+```
 - Far terrain should come from the same height function as the near part, sampled more coarsely. A second function never meets the first. Keep a list of everything that counts as ground: feet, wheels, shadows and clicks all need the same one.
 
 ## Speed
@@ -99,3 +112,24 @@ vec3 P(vec2 u) { u = (floor(u / uPx - .5) + .5) * uPx;   // uPx = 1 / size of th
 - Dispose of geometry, textures and render targets you replace. `renderer.info.memory` should return to the same numbers after leaving a level and coming back.
 - Handle `webglcontextlost`: prevent the default, stop drawing, say what to do, and keep the save safe. Offer a Low preset that turns off the dearest things first.
 - A software renderer in tests is slow and slightly different. It proves shapes and errors, not frame rate.
+
+## Keeping up with three.js
+
+The pages here load the version in `package.json` (r186 at the end of 2026), vendored into `dist/` by the build. When three changes, old calls keep working for a while with a warning in the console, then stop. A tester pasting such a warning is a bug report. The current ones:
+
+| Warning | Use instead |
+|---|---|
+| `PCFSoftShadowMap has been removed` | `PCFShadowMap` plus `light.shadow.radius` 2 to 3 |
+| `Clock: This module has been deprecated` | `Timer`: `timer.update(now)` once a frame, then `getDelta()`; `timer.connect(document)` skips the time spent in a background tab |
+| `Matrix3: .rotate() / .scale() / .translate() is deprecated` | `makeRotation`, `makeScale`, `makeTranslation` (these replace the matrix rather than multiply it, so multiply yourself if you chained them) |
+| `ColorManagement: .fromWorkingColorSpace() / .toWorkingColorSpace() has been renamed` | `.workingToColorSpace()`, `.colorSpaceToWorking()` |
+| `"Source" has been renamed` | `TextureSource` |
+
+After an upgrade, list what the new version warns about, and search the pages for those calls:
+
+```sh
+grep -ohE "warn(Once)?\( *['\`][^'\`]*(deprecated|removed|renamed)[^'\`]*['\`]" node_modules/three/build/three.core.js node_modules/three/build/three.module.js | sort -u
+```
+
+A test run should fail on any console warning that starts with `THREE.`, not only on errors. Code comments that mention an old name are fine; the warning is the test.
+

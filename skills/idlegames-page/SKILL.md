@@ -5,7 +5,7 @@ description: What every HTML page in the Idle Games repo (idlegames, the IdleGam
 
 # A page in Idle Games
 
-Idle Games is one installable app made of many separate HTML files. Each file is a whole game, but it shares an app identity, a service worker, parental controls and one browser storage area with its neighbours. A page can play perfectly and still miss all of that, because nothing fails visibly. `fossil2.html` is the reference page; `cavelife.html` is a recent one that is always dark.
+Idle Games is one installable app made of many separate HTML files. Each file is a whole game, but it shares an app identity, a service worker, parental controls and one browser storage area with its neighbours. A page can play perfectly and still miss all of that, because nothing fails visibly. `chess.html` is the reference page: light and dark, every input, three.js loaded offline, and a clean checker. `cavelife.html` is the example of a page that is always dark. Older pages, `fossil2.html` among them, still work but are no longer the pattern to copy.
 
 A page is finished when it has all five: **head block, parental script, launcher entry, thumbnail, clean checker**.
 
@@ -16,10 +16,10 @@ A page is finished when it has all five: **head block, parental script, launcher
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="application-name" content="IdleGames">
-<meta name="theme-color" content="#0b0c0c">
-<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#efe6d8">
+<meta name="color-scheme" content="light dark">
 <meta name="description" content="One or two sentences about THIS game.">
-<title>Cavelife</title>
+<title>Chess</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="favicon.ico">
 <script src="assets/js/pwa.js" defer></script>
@@ -37,7 +37,13 @@ A page is finished when it has all five: **head block, parental script, launcher
 
 - **Relative paths only.** `/assets/…` works on a local server and breaks at `/idlegames/`.
 - Never block zoom (`user-scalable=no`, `maximum-scale=1`).
-- A game with a light and a dark theme should set it in a small inline script before the CSS, so night doesn't flash white. Its own setting comes first, then `launcher-theme` (`light`, `dark` or `system`), then the device. See the head of `fossil2.html`.
+- A game with a light and a dark theme should set it in a small inline script before the CSS, so night doesn't flash white. Its own setting comes first, then `launcher-theme` (`light`, `dark` or `system`), then the device. From the head of `chess.html`:
+  ```html
+  <script>
+    (function () { var t = 'system'; try { var p = JSON.parse(localStorage.getItem('chess/prefs/v1') || 'null'); if (p && p.mode) t = p.mode; else { var l = localStorage.getItem('launcher-theme'); if (l === 'light' || l === 'dark') t = l; } } catch (e) { /* ignore */ }
+      var dark = t === 'dark' || (t !== 'light' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches); document.documentElement.dataset.mode = dark ? 'dark' : 'light'; })();
+  </script>
+  ```
 
 ## 2. The parental script
 
@@ -64,11 +70,11 @@ One object in `DATA` (§3 of `index.html`), under the heading where it fits. The
 
 ```js
 {
-  id: 'cavelife', type: 'game', emoji: '🍄', title: 'Cavelife', href: 'cavelife.html',
-  thumbnail: 'cavelife.webp',
+  id: 'chess', type: 'game', emoji: '♞', title: 'Chess', href: 'chess.html',
+  thumbnail: 'chess.webp',
   desc: 'One or two short sentences: what you do there.',
-  tags: ['3D', 'Survival', 'Building'],
-  date_added: '2026-12-12', date_updated: '2026-12-12',
+  tags: ['Strategy', 'Classic', '3D'],
+  date_added: '2026-12-22', date_updated: '2026-12-22',
   is_new: true
 },
 ```
@@ -85,7 +91,7 @@ One object in `DATA` (§3 of `index.html`), under the heading where it fits. The
 
 ## 5. Sharing a home with the other pages
 
-- **Storage is shared** by every page of the site. Put the game's own name at the front of every `localStorage` key and IndexedDB name (`fossil2-settings`, `cavelife/v1/save`; older pages use `idlegames-merge-themes`, which is fine too). Never rename the keys of a released game: that loses its saves. Remove only your own keys: `localStorage.clear()` would wipe everyone's saves, favourites and the parental password. Taken by the app: `idlegames-favorites`, `idlegames-ui-state`, `idlegames-parental-…`, `idle-games-…` and `launcher-theme` (read that one, don't write it).
+- **Storage is shared** by every page of the site. Put the game's own name at the front of every `localStorage` key and IndexedDB name (`chess/prefs/v1`, `chess/game/v1`: name, what it holds, a version; older pages use `fossil2-settings` or `idlegames-merge-themes`, which is fine too). Never rename the keys of a released game: that loses its saves. Remove only your own keys: `localStorage.clear()` would wipe everyone's saves, favourites and the parental password. Taken by the app: `idlegames-favorites`, `idlegames-ui-state`, `idlegames-parental-…`, `idle-games-…` and `launcher-theme` (read that one, don't write it).
 - **Everything must work offline.** The build copies each page at the repo root into `dist/` and precaches it with its assets, so a new page needs no registration. Anything from a CDN is missing offline. A new library goes in `package.json` and in `scripts/build-sw.mjs`.
 - **Some files exist only after a build:** `assets/vendor/three/`, and most fonts in `assets/fonts/` (`inter`, `archivo`, `caveat`, `nunito`, `bangers`, `special-elite`, `comic-neue`, `kalam`, `fraunces`, `figtree`, `finger-paint`). Opened from the source folder those links give a 404 and the fallback shows, so name fallback fonts. A new font is an `@fontsource/…` package plus one `writeFontFaceSheet` entry in `scripts/build-sw.mjs`. A `<canvas>` doesn't wait for a font: call `document.fonts.load('400 66px "Finger Paint"')` before drawing, with a time limit, and draw again if it comes later. For three.js, try both places:
   ```js
@@ -105,7 +111,7 @@ node skills/idlegames-page/scripts/check-page.mjs mygame.html     # one page, or
 node skills/idlegames-page/scripts/check-page.mjs --all           # one line per page
 ```
 
-`ERROR` means the page isn't wired in properly (exit code 1). `CHECK` means read that line and decide. Older pages have `CHECK` lines (mostly no `color-scheme`, or zoom blocked), and three have no launcher entry: `sand.html`, `space-explorer.html` and `nowherewords.html`. That is known, so repair one when you are working on it or when asked, not in passing. The checker reads text only. It can't show that a page installs, plays offline or gets locked out on time: that takes a build and a browser, so say so if nobody has tried it.
+`ERROR` means the page isn't wired in properly (exit code 1). `CHECK` means read that line and decide. Older pages have `CHECK` lines (mostly no `color-scheme`, or zoom blocked), and two have no launcher entry: `space-explorer.html` and `nowherewords.html`. That is known, so repair one when you are working on it or when asked, not in passing. The checker reads text only. It can't show that a page installs, plays offline or gets locked out on time: that takes a build and a browser, so say so if nobody has tried it.
 
 Then run `../single-file-game/scripts/check-game.mjs` for the game's own code.
 

@@ -1,6 +1,6 @@
 ---
 name: web-ui-craft
-description: Hard-won UI techniques for building or reworking browser apps, especially single-file HTML/JS apps, PWAs, dashboards, media players, map apps and browser games. Covers screen-real-estate-first layouts, sheets/modals driven by browser history (Back closes the top one), press-on-release input with press quarantine across mouse, touch, keyboard and gamepad, older-eyes accessibility, light/dark theming (including third-party widgets like Leaflet), big pooled lists, photo carousels and a full-screen pan/zoom canvas viewer, eased cameras, multi-user sync with ETag merge and live shared text, and Playwright testing with mocked, slow and hung backends. Use this skill whenever you write or rework any web UI, HTML app, game UI, PWA, kiosk or dashboard, add a modal, sheet, list, filter bar, map or photo viewer, add multi-user or offline sync, or test a web app, even if the user does not mention UI technique, accessibility or input handling by name.
+description: Hard-won UI techniques for building or reworking browser apps, especially single-file HTML/JS apps, PWAs, dashboards, media players, map apps and browser games. Covers screen-real-estate-first layouts (including square foldable screens), sheets/modals driven by browser history (Back closes the top one), press-on-release input with press quarantine across mouse, touch, keyboard and gamepad, older-eyes accessibility, light/dark theming (including third-party widgets like Leaflet), big pooled lists, photo carousels and a full-screen pan/zoom canvas viewer, eased cameras, multi-user sync with ETag merge and live shared text, and Playwright testing with mocked, slow and hung backends. Use this skill whenever you write or rework any web UI, HTML app, game UI, PWA, kiosk or dashboard, add a modal, sheet, list, filter bar, map or photo viewer, add multi-user or offline sync, or test a web app, even if the user does not mention UI technique, accessibility or input handling by name.
 ---
 
 # Web UI craft
@@ -17,7 +17,7 @@ part of the work:
 | Topic | File | Read when |
 |---|---|---|
 | Layers, sheets, history Back, press quarantine, act-on-release keys, gamepad, long press | `references/layers-input.md` | any modal, sheet, menu, dialog or non-trivial input |
-| Layout for real estate, viewport height, docks that fit, filter bars, theming tokens, re-theming widgets, status colours, toasts | `references/layout-theming.md` | building or reworking a screen |
+| Layout for real estate, viewport height, square and foldable screens, sheets that fit, docks that fit, filter bars, theming tokens, re-theming widgets, status colours, toasts | `references/layout-theming.md` | building or reworking a screen |
 | Pooled virtual list, render caps, focus/scroll preservation, lazy thumbnails, carousels | `references/lists.md` | lists over ~150 items, galleries, re-rendering lists |
 | Multi-user sync: ETag merge loop, versioned dirty marks, three-way text merge, caret-safe live text, polling, timeouts, compatibility | `references/sync.md` | anything saved to a shared server record |
 | Full-screen pan/zoom canvas viewer; eased cameras (2D and 3D) | `references/canvas-viewer.md` | photo/image inspection, maps, any camera or zoom |
@@ -27,7 +27,7 @@ part of the work:
 
 Apply all of these by default. They are cheap when designed in and expensive to retrofit.
 
-1. **Screen real estate first.** Decoration that costs space is the most common complaint about a UI that looks nice in a screenshot. Prefer flat surfaces, thin borders, one accent colour. Put filters and summaries *inside* the scrolling list so they scroll away. Collapse duplicates into one item: an arrival and its departure become one card, "In 11:57 → Out 12:22 · 25 min", not two rows. On wide screens, show the list and the detail or map side by side permanently. On phones, show one view at a time with a bottom nav. On short landscape phones, use a side rail so the list keeps its height.
+1. **Screen real estate first.** Decoration that costs space is the most common complaint about a UI that looks nice in a screenshot. Prefer flat surfaces, thin borders, one accent colour. Put filters and summaries *inside* the scrolling list so they scroll away. Collapse duplicates into one item: an arrival and its departure become one card, "In 11:57 → Out 12:22 · 25 min", not two rows. On wide screens, show the list and the detail or map side by side permanently. On phones, show one view at a time with a bottom nav. On short landscape phones, use a side rail so the list keeps its height. On square screens (unfolded foldables, tablets in portrait), offer a third layout and let the page measure which one gives the main view the most room (`references/layout-theming.md`).
 
 2. **Nothing resizes the main view unexpectedly.** Give scrollbars their own lane (`scrollbar-gutter: stable` or an overlay-free layout). Toasts float and never push content. Measure the viewport with `visualViewport` into a CSS variable instead of trusting `100vh` on mobile. If a toolbar might not fit, measure it (`scrollWidth > clientWidth`) and switch it to icon-only. Never guess from breakpoints: a guess clipped the Settings button on a landscape phone. Measuring only works if the bar's items can't shrink: give them `flex-shrink: 0` and let only the spacer shrink, or buttons squeeze until their labels overlap while the bar never "overflows".
 
@@ -86,6 +86,8 @@ For a game, go on to the skills beside this one: `single-file-game` (file struct
 - [ ] Targets ≥ 48px, base text ≈ 17px, focus visible, both themes pass contrast.
 - [ ] No emoji; icons are SVG with `currentColor`.
 - [ ] No horizontal scroll at 390px wide; toolbar fits or compacts; landscape phone usable.
+- [ ] Square screens (884×1104, 849×708, 800×800) get a layout that uses them; the chosen layout doesn't flap while resizing.
+- [ ] Every sheet's main action is on screen at every size (docked if the sheet scrolls); short sheets fit their content; nothing floats over a sheet.
 - [ ] Lists keep scroll position and focus across re-renders; big lists are pooled or capped.
 - [ ] Program-driven view changes ease; drags and pinches are direct; reduced motion respected.
 - [ ] Third-party widgets themed; canvas colours redraw on theme change.

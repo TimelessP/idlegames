@@ -23,6 +23,20 @@ One HTML file, opened from disk or a server, with no build step of its own. That
 
 `assets/starter.html` is a complete small game (ring a bell, count the rings) with every part in place: index, tokens, DOM builder, layers, press feedback, keyboard, gamepad, bounded audio, on-demand rendering, 3D controls with a flat fallback, menu, settings, notices, saves. Copy it, rename the storage keys and the index, and replace §10. It expects three.js (`three.module.js` and `three.core.js`) at the path in `THREE_URL`, and falls back to the flat look without it. Read it before inventing your own version of any of these: most of its odd-looking lines are there because of a bug.
 
+### Bigger, newer examples in the repo
+
+The starter is small on purpose. When a game needs more, read the newest page that does it, not an old one. Older pages still work but predate most of these skills, so copying them brings old faults back. The newest pages are at the top of the launcher's `DATA` by `date_updated`.
+
+| For | Read | Where |
+|---|---|---|
+| State machines for every stepwise flow (`Machine`, `TRACE`) | `chess.html`, `space-scroller.html` | chess §4, §15; scroller §5, §22 |
+| Spoken voice with no speech API (formant synth, captions, a queue that drops stale lines) | `chess.html`, `space-scroller.html` | chess §10; scroller §20 |
+| Light, dark and system, custom colours, the theme set before first paint | `chess.html` | the head script, §8 |
+| A layout chosen by measuring, square and foldable screens, sheets with a docked action | `chess.html` | §1, §16, §17 |
+| Every controller (mouse, trackpad, touch, pinch and twist, keyboard, gamepad) | `chess.html`, `space-scroller.html` | chess §18; scroller §26 |
+| An engine or simulation in a Web Worker, built from the page's own code | `chess.html` | §5, §6 |
+| A large 3D world that is always dark | `cavelife.html` | |
+
 ## The section index
 
 The first thing in the file, after the `<title>`, is a comment holding the map:
