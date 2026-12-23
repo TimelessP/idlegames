@@ -296,6 +296,36 @@ async function ensureFonts() {
     outputDirName: 'cabin',
     licenseTarget: 'cabin-OFL.txt',
   });
+
+  await writeFontFaceSheet({
+    packageName: 'im-fell-english',
+    family: 'IM Fell English',
+    weights: [400],
+    filePattern: (weight) => `im-fell-english-latin-${weight}-normal.woff2`,
+    cssFileName: 'im-fell-english.css',
+    outputDirName: 'im-fell-english',
+    licenseTarget: 'im-fell-english-OFL.txt',
+  });
+
+  await writeFontFaceSheet({
+    packageName: 'uncial-antiqua',
+    family: 'Uncial Antiqua',
+    weights: [400],
+    filePattern: (weight) => `uncial-antiqua-latin-${weight}-normal.woff2`,
+    cssFileName: 'uncial-antiqua.css',
+    outputDirName: 'uncial-antiqua',
+    licenseTarget: 'uncial-antiqua-OFL.txt',
+  });
+
+  await writeFontFaceSheet({
+    packageName: 'almendra',
+    family: 'Almendra',
+    weights: [400, 700],
+    filePattern: (weight) => `almendra-latin-${weight}-normal.woff2`,
+    cssFileName: 'almendra.css',
+    outputDirName: 'almendra',
+    licenseTarget: 'almendra-OFL.txt',
+  });
 }
 
 await ensureVendorAssets();
