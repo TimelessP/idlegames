@@ -8,17 +8,20 @@
                      top bar, filter row (scrolls away with the list), card grid
                      (phones: compact rows), sheets, toasts
   §2 HTML .......... top bar, list (filters, notices, grid, footer), sheets, toasts
-  §3 DATA .......... the catalogue (unchanged shape)
+  §3 DATA .......... the catalogue; TAG_ORDER is the whole tag vocabulary
   §4 UTILITIES ..... DOM builder, SVG icons, toasts, storage
   §5 LAYERS/INPUT .. history-backed sheets (Back closes the top one), presses
                      act on release, gamepad
-  §6 STATE ......... favourites, filters, theme, parental wrapper, play times
-  §7 LIST .......... filtering, cached cards, render
+  §6 STATE ......... favourites, filters, tags, my order, theme, parental wrapper,
+                     play times
+  §7 LIST .......... filtering (a tag on a card filters by it), cached cards, render,
+                     ARRANGE (drag to reorder)
   §8 SHEETS ........ settings, parental, play times, documentary video
   §9 BOOT .......... wiring, shortcuts, top-bar fit, viewport height
- STORAGE (unchanged)
+ STORAGE
   idlegames-favorites ........ ["id", ...]
-  idlegames-ui-state ......... {sort, category, favoritesOnly}
+  idlegames-ui-state ......... {sort, category, tag, favoritesOnly}  (category: all|game|tool)
+  idlegames-custom-order ..... ["id", ...] the "My order" ranking; absent until first arranged
   launcher-theme ............. "system" | "light" | "dark"
   idlegames-parental-schedule  [{days:[0..6], from:"HH:MM", to:"HH:MM"}]
   idlegames-parental-v1 ...... owned by parental.js
@@ -117,9 +120,18 @@ svg.i.fill { fill: currentColor; }
 /* ---- filters (scroll away with the list) ---- */
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.selects { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
-.selects label { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: .92em; }
+/* sort: an icon button with the real <select> laid invisibly over it, so every device opens its own native picker */
+.sortpick { position: relative; display: inline-flex; flex: none; margin-left: auto; }
+.sortpick .face { pointer-events: none; }
+.sortpick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }   /* 16px: iOS does not zoom */
+.sortpick:hover .face { background: var(--surface-2); }
+.sortpick:has(select:focus-visible) .face { outline: 3px solid var(--accent); outline-offset: 2px; }
+.sortpick.on .face { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }   /* not the curated order */
+/* the tag being filtered on (chosen from a card): shown by the count, one press clears it */
+.summary #tag-on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 650; gap: .35em; padding: 0 .55em 0 .8em; }
+.summary #tag-on svg.i { width: 1.1em; height: 1.1em; }
 .summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 32px; color: var(--text-2); font-size: .92em; font-variant-numeric: tabular-nums; }
+#arrange-hint { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--text-3); }
 .summary .btn { min-height: 36px; padding: 0 .8em; font-size: .95em; }
 .note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .note > .ic svg.i { width: 1.5em; height: 1.5em; display: block; }
@@ -143,12 +155,24 @@ svg.i.fill { fill: currentColor; }
 .badge.new { background: #1d7a43; } .badge.beta { background: #6b3fc0; }
 .card .txt { padding: 10px 12px 2px; display: flex; flex-direction: column; gap: 3px; }
 .card h3 { font-size: 1.05em; line-height: 1.25; }
-.card .desc { color: var(--text-2); font-size: .9em; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card .desc { color: var(--text-2); font-size: .9em; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }   /* the catalogue's descriptions are written to fit; the clamp is only a guard */
 .card .foot { display: flex; align-items: center; gap: 4px; padding: 2px 4px 4px 12px; }
-.tags { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; height: 1.75em; overflow: hidden; }   /* one line; tags that do not fit drop out whole */
-.tag { font-size: .78em; padding: .1em .55em; border-radius: 999px; background: var(--surface-2); color: var(--text-2); white-space: nowrap; line-height: 1.6; }
+.tags { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; height: 32px; overflow: hidden; }   /* one line; tags that do not fit drop out whole */
+.tag { font-size: .78em; padding: 0 .65em; min-height: 26px; border-radius: 999px; border: 1px solid transparent; background: var(--surface-2); color: var(--text-2); white-space: nowrap; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.tag[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 650; }
+/* arrange (My order): a grip on each card; the lifted card follows the pointer, a breathing slot shows where it lands */
+.grid { position: relative; }   /* offsets of cards are measured against the grid */
+.card { position: relative; }
+.card .btn.grip { display: none; position: absolute; z-index: 2; top: 6px; right: 6px; width: 42px; min-width: 42px; min-height: 42px; padding: 0;
+  background: rgba(12, 14, 18, .58); border: 0; color: #fff; cursor: grab; touch-action: none; }   /* sits on the thumbnail: the tag line keeps its room */
+.grid.arrange .card .btn.grip { display: inline-flex; }
+.card.lifted { position: fixed; z-index: 50; margin: 0; pointer-events: none; border-color: var(--accent); box-shadow: 0 16px 40px rgba(0,0,0,.35); content-visibility: visible; }
+.card.ph { border: 2px dashed var(--accent); background: var(--accent-soft); content-visibility: visible; animation: ph-breathe .9s ease-in-out infinite alternate; }
+@keyframes ph-breathe { from { opacity: .45; } to { opacity: 1; } }
+.card.held { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent), 0 10px 28px rgba(0,0,0,.28); }
+.card.held .btn.grip { background: var(--accent); color: var(--on-accent); }
+body.dragging, body.dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
 .card .foot .btn { min-height: 44px; }
-.card .foot .doc { padding: 0 .7em; font-size: .92em; }
 .adm { display: flex; align-items: center; gap: 10px; min-height: var(--tap); padding: 0 12px; border-top: 1px solid var(--line); background: var(--warn-soft); cursor: pointer; font-size: .92em; }
 .adm input { width: 22px; height: 22px; accent-color: var(--accent); cursor: pointer; }
 .card.hidden-kid .thumb { opacity: .45; }
@@ -162,12 +186,21 @@ svg.i.fill { fill: currentColor; }
   .badge { left: 4px; top: 4px; font-size: .68em; }
   .card .txt { padding: 8px 10px 0 12px; }
   .card .foot { padding-left: 10px; }
+  .chips .btn { padding: 0 .8em; }
+  #fav-only { padding: 0; width: var(--tap); } #fav-only .lbl { display: none; }   /* named by aria-label */
+  .card .btn.grip { top: 10px; right: auto; left: calc(10px + 124px - 42px); border-radius: 0 6px 0 8px; }
 }
+/* narrow portrait phones: the type chips are icons too, so the whole row is one line */
+@media (max-width: 479px) {
+  .chips [data-cat] { padding: 0; width: var(--tap); } .chips [data-cat] .lbl { display: none; }
+}
+@media (max-width: 359px) { .card .go { grid-template-columns: 96px minmax(0, 1fr); } .card .btn.grip { left: calc(10px + 96px - 42px); } }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 48px 16px; text-align: center; color: var(--text-2); }
 .empty svg.i { width: 56px; height: 56px; color: var(--text-3); }
 .empty h2 { font-size: 1.15em; color: var(--text); }
 .pagefoot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 6px; padding: 18px 0 4px; color: var(--text-3); font-size: .9em; }
 .pagefoot .btn { min-height: 44px; font-size: .95em; color: var(--text-2); }
+.pagefoot .thanks { flex-basis: 100%; display: flex; justify-content: center; padding-bottom: 6px; }   /* the coffee button gets a line of its own above the links */
 
 /* ---- sheets ---- */
 #sheets { position: fixed; inset: 0; z-index: 1000; display: none; height: var(--app-h); }
@@ -191,6 +224,7 @@ svg.i.fill { fill: currentColor; }
 .field { display: flex; flex-direction: column; gap: 4px; } .field span { font-size: .92em; color: var(--text-2); } .field .inp { width: 100%; }
 .err { color: var(--bad); font-weight: 600; }
 .status { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+.bmac { display: inline-block; align-self: flex-start; border-radius: 10px; } .bmac img { display: block; height: 48px; width: auto; transition: transform .2s; } .bmac:hover img { transform: scale(1.04); }
 .status.on { color: var(--ok); } .status.admin { color: var(--warn); }
 .video { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: var(--r); overflow: hidden; }
 .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
@@ -217,6 +251,9 @@ svg.i.fill { fill: currentColor; }
   .btn.ghost[disabled]:hover { background: transparent; }
   .toast .act:hover { background: color-mix(in srgb, currentColor 18%, transparent); }
   .btn.fav[aria-pressed="true"]:hover:not([disabled]) { background: var(--surface-2); }
+  .tag:hover { border-color: var(--text-3); color: var(--text); }
+  .card .btn.grip:hover { background: rgba(12, 14, 18, .8); }
+  .tag[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--accent-soft) 72%, var(--accent)); color: var(--accent); }
 }
 </style>
 </head>
@@ -248,23 +285,25 @@ svg.i.fill { fill: currentColor; }
           <button class="btn" type="button" data-cat="all">All</button>
           <button class="btn" type="button" data-cat="game">Games</button>
           <button class="btn" type="button" data-cat="tool">Tools</button>
-          <button class="btn" type="button" id="fav-only" aria-pressed="false"></button>
+          <button class="btn" type="button" id="fav-only" aria-pressed="false" aria-label="Favourites" title="Favourites"></button>
         </div>
-        <div class="selects">
-          <label><span class="sr">Tag</span><select class="sel" id="tag-sel"><option value="">Any tag</option></select></label>
-          <label><span class="sr">Order</span><select class="sel" id="sort-sel">
+        <label class="sortpick" id="sortpick" title="Order">
+          <span class="btn icon face" id="sort-face" aria-hidden="true"></span>
+          <span class="sr">Order</span><select id="sort-sel">
             <option value="unsorted">Curated order</option>
             <option value="newest">Newest first</option>
             <option value="updated">Recently updated</option>
             <option value="name">Name A to Z</option>
-          </select></label>
-        </div>
+            <option value="custom">My order</option>
+          </select>
+        </label>
       </div>
       <div id="notices"></div>
-      <div class="summary" aria-live="polite"><span id="count"></span><button class="btn ghost" id="reset" type="button" hidden>Clear filters</button></div>
+      <div class="summary"><span id="count" aria-live="polite"></span><button class="btn" id="tag-on" type="button" hidden></button><button class="btn ghost" id="reset" type="button" hidden>Clear filters</button><span id="arrange-hint" hidden></span></div>
       <div class="grid" id="grid"></div>
       <div class="empty" id="empty" hidden></div>
       <footer class="pagefoot">
+        <div class="thanks"><a class="bmac" href="https://buymeacoffee.com/timelessp" target="_blank" rel="noopener noreferrer" title="Buy us a coffee"><img src="assets/images/buymeacoffee-button.png" alt="Buy Me a Coffee" width="171" height="48" loading="lazy" decoding="async"></a></div>
         <button class="btn ghost" type="button" data-about="privacy">Privacy</button>
         <button class="btn ghost" type="button" data-about="terms">Terms</button>
         <button class="btn ghost" type="button" data-about="a11y">Accessibility</button>
@@ -276,6 +315,7 @@ svg.i.fill { fill: currentColor; }
 </div>
 <div id="sheets"><div class="backdrop"></div></div>
 <div id="toasts" role="status" aria-live="polite"></div>
+<div id="live" class="sr" aria-live="assertive"></div>
 
 <script type="module">
   import { APP_VERSION } from './assets/js/version.js';
@@ -293,15 +333,15 @@ svg.i.fill { fill: currentColor; }
       {
         id: "lacuna", type: "game", emoji: "🌌", title: "Lacuna", href: "lacuna.html",
         thumbnail: "lacuna-art.webp",
-        desc: "Gaps, loops and resonance. Explore constellations of light and cultivate fading memories.",
-        tags: ["Puzzle", "Relaxing", "Atmospheric"],
+        desc: "Explore constellations of light and tend fading memories.",
+        tags: ["Puzzle", "Relaxing"],
         date_added: "2026-11-21", date_updated: "2026-11-21",
         is_new: true
       },
       {
         id: "vale-of-pigments", type: "game", emoji: "🎨", title: "Vale of Pigments", href: "vale-of-pigments.html",
         thumbnail: "vale-of-pigments.webp",
-        desc: "A hand-painted idle game about pigments, paint, and the art of making art.",
+        desc: "A hand-painted idle game about making paint and art.",
         tags: ["Idle", "Creative", "Relaxing"],
         date_added: "2026-11-20", date_updated: "2026-11-20",
         is_new: true
@@ -309,87 +349,95 @@ svg.i.fill { fill: currentColor; }
       {
         id: "inkwash-seasons", type: "game", emoji: "🍂", title: "Inkwash Seasons", href: "inkwash-seasons.html",
         thumbnail: "inkwash-seasons-cover.webp",
-        desc: "A papercraft watercolour RPG. Wander a painted world through the seasons.",
-        tags: ["Adventure", "Exploration", "Creative"],
+        desc: "A papercraft watercolour RPG through the seasons.",
+        tags: ["Adventure", "Relaxing"],
         date_added: "2026-11-25", date_updated: "2026-11-27",
         is_new: true
       },
       {
         id: "scrapfrontier", type: "game", emoji: "🔧", title: "Scrap Frontier", href: "scrapfrontier.html",
         thumbnail: "scrapfrontier.webp",
-        desc: "Post-apocalyptic desert scavenging game. Explore, collect scrap, and survive in a harsh world.",
-        tags: ["Survival", "Exploration", "Adventure"],
+        desc: "Scavenge scrap in a post-apocalyptic desert, and survive.",
+        tags: ["Survival", "Adventure"],
         date_added: "2026-10-03", date_updated: "2026-10-03",
         is_new: true
       },
       {
         id: "coldboot-relay", type: "game", emoji: "📟", title: "Coldboot Relay", href: "coldboot-relay.html",
         thumbnail: "coldboot-relay.webp",
-        desc: "Rebuild a salvaged relay, crack radio ciphers and chart routes before water runs out.",
-        tags: ["Puzzle", "Survival", "3D", "Retro"],
+        desc: "Rebuild a radio relay and crack ciphers to stay alive.",
+        tags: ["Puzzle", "Survival", "Codes"],
         date_added: "2026-12-06", date_updated: "2026-12-06",
         is_new: true
       },
       {
         id: "noir", type: "game", emoji: "🌆", title: "Noir Detective", href: "noirdetective.html",
         thumbnail: "noirdetective.webp",
-        desc: "Solve mysteries in a noir city. Interrogate suspects and uncover the truth.",
-        tags: ["Detective", "Mystery", "Story"],
+        desc: "Solve mysteries in a noir city by questioning suspects.",
+        tags: ["Adventure", "Puzzle"],
         date_added: "2026-09-25", date_updated: "2026-09-26",
         is_new: true
       },
       {
         id: "gridwar", type: "game", emoji: "🎮", title: "Grid War", href: "gridwar.html",
         thumbnail: "gridwar.webp",
-        desc: "Bouncing balls battle for grid territory, colliding, splitting and conquering as chaos unfolds.",
-        tags: ["Arcade", "Relaxing", "Casual"],
+        desc: "Bouncing balls battle for territory, splitting as they go.",
+        tags: ["Idle", "Relaxing"],
         date_added: "2026-09-22", date_updated: "2026-09-22",
         is_new: true
       },
       {
         id: "blobby", type: "game", emoji: "🟢", title: "Blobby Virtual Pet", href: "blobby.html",
         thumbnail: "blobby.webp",
-        desc: "A cute virtual pet. Feed, play with and care for your blobby friend.",
-        tags: ["Virtual Pet", "Relaxing", "Cute"],
+        desc: "A cute virtual pet to feed, play with and care for.",
+        tags: ["Idle", "Relaxing"],
         date_added: "2026-09-20", date_updated: "2026-09-20",
+        is_new: true
+      },
+      {
+        id: 'tidepool2', type: 'game', emoji: '🐠', title: 'Tide Pool 2', href: 'tidepool2.html',
+        thumbnail: 'tidepool2.webp',
+        desc: 'A living 3D rock pool to watch, touch and feed.',
+        tags: ['Simulation', 'Relaxing', '3D'],
+        date_added: '2026-12-23', date_updated: '2026-12-23',
         is_new: true
       },
       {
         id: 'tide-pool', type: 'game', emoji: '🦀', title: 'Tide Pool', href: 'tide-pool.html',
         thumbnail: 'tide-pool.webp',
-        desc: 'A peaceful tide pool where crabs, fish, snails and kelp live with the tides.',
-        tags: ['Simulation', 'Relaxing', 'Ecosystem'],
+        desc: 'Crabs, fish, snails and kelp living with the tides.',
+        tags: ['Simulation', 'Relaxing'],
         date_added: '2025-12-07', date_updated: '2025-12-15',
         is_new: false
       },
       {
         id: 'garden', type: 'game', emoji: '🌸', title: 'Garden Grower', href: 'garden-grower.html',
         thumbnail: 'garden.webp',
-        desc: 'A calm, plant-themed memory game. Flip cards, match garden symbols and clear the board.',
-        tags: ['Memory', 'Puzzle', 'Relaxing'],
+        desc: 'A calm memory game: flip cards, match garden symbols.',
+        tags: ['Puzzle', 'Relaxing'],
         date_added: '2024-05-01', date_updated: '2025-11-02'
       },
       {
         id: 'memory', type: 'game', emoji: '🧠', title: 'Memory Match', href: 'memory.html',
         thumbnail: 'memory.webp',
-        desc: 'Match emoji pairs across themed decks. Pick a board size and beat your best.',
-        tags: ['Memory', 'Puzzle', 'Relaxing'],
+        desc: 'Match emoji pairs across themed decks and board sizes.',
+        tags: ['Puzzle', 'Relaxing'],
         date_added: '2026-01-24', date_updated: '2026-01-24',
         is_new: false
       },
       {
         id: 'sheepdog', type: 'game', emoji: '🐕', title: 'Sheepdog', href: 'sheepdog.html',
         thumbnail: 'sheepdog.webp',
-        desc: 'Guide your border collie to herd fluffy sheep into paddocks, sorting black from white.',
-        tags: ['Herding', 'Puzzle', 'Cute'],
+        desc: 'Guide a border collie to pen black and white sheep.',
+        tags: ['Puzzle', 'Simulation'],
         date_added: '2025-10-05', date_updated: '2025-11-25',
         is_new: false
       },
       {
         id: 'strange-pebbles', type: 'game', emoji: '🟣', title: 'Strange Pebbles', href: 'strange-pebbles.html',
         thumbnail: 'strange-pebbles.webp',
-        desc: 'A physics sandbox of curious pebbles. Discover interactions, build machines or enjoy the chaos.',
-        tags: ['Physics', 'Sandbox', 'Simulation'],
+        desc: 'A physics sandbox of curious pebbles. Build, or make chaos.',
+        tags: ['Simulation', 'Creative'],
         date_added: '2025-11-28', date_updated: '2025-11-28',
         is_new: false
       },
@@ -398,8 +446,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'advent', type: 'game', emoji: '🎄', title: 'Advent Calendar', href: 'advent.html',
         thumbnail: 'advent.webp',
-        desc: 'A brass and oak advent calendar. Every day a new door, a cracker to pull, a joke and something different to do.',
-        tags: ['Seasonal', 'Christmas', 'Cosy'],
+        desc: 'A brass and oak advent calendar with a new door each day.',
+        tags: ['Seasonal', 'Relaxing'],
         date_added: '2026-12-12', date_updated: '2026-12-12',
         is_new: true,
         available_seasonal: { start_month: 11, start_day: 1, end_month: 1, end_day: 31 }
@@ -407,8 +455,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'turkey-quest', type: 'game', emoji: '🦃', title: 'Turkey Quest', href: 'turkey-quest.html',
         thumbnail: 'turkey-quest.webp',
-        desc: 'A festive papercraft RPG. Write to Santa, cook a feast, reach the North Pole.',
-        tags: ['Seasonal', 'Adventure', 'Mini-games'],
+        desc: 'A festive papercraft RPG: write to Santa, reach the Pole.',
+        tags: ['Seasonal', 'Adventure'],
         date_added: '2026-11-27', date_updated: '2026-11-27',
         is_new: true,
         available_seasonal: { start_month: 11, start_day: 1, end_month: 1, end_day: 31 }
@@ -418,40 +466,40 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'klondike', type: 'game', emoji: '♦️', title: 'Klondike Solitaire', href: 'klondike.html',
         thumbnail: 'klondike.webp',
-        desc: 'Classic Klondike solitaire with Draw 1 or Draw 3 modes and Vegas scoring.',
-        tags: ['Cards', 'Puzzle', 'Classic'],
+        desc: 'Classic solitaire with Draw 1 or 3 and Vegas scoring.',
+        tags: ['Tabletop', 'Classic'],
         date_added: '2025-11-30', date_updated: '2025-12-20',
         is_new: false
       },
       {
         id: 'freecell', type: 'game', emoji: '♣️', title: 'FreeCell Solitaire', href: 'freecell.html',
         thumbnail: 'freecell.webp',
-        desc: 'Strategic solitaire where almost every deal is winnable. Use free cells to move cards.',
-        tags: ['Cards', 'Puzzle', 'Classic'],
+        desc: 'The solitaire where almost every deal can be won.',
+        tags: ['Tabletop', 'Classic'],
         date_added: '2025-11-30', date_updated: '2025-12-09',
         is_new: false
       },
       {
         id: 'spider', type: 'game', emoji: '🕷️', title: 'Spider Solitaire', href: 'spider.html',
         thumbnail: 'spider.webp',
-        desc: 'Spider Solitaire with 1, 2 or 4 suits, pinch-zoom and auto-save.',
-        tags: ['Cards', 'Puzzle', 'Classic'],
+        desc: 'Spider Solitaire with 1, 2 or 4 suits and auto-save.',
+        tags: ['Tabletop', 'Classic'],
         date_added: '2025-11-30', date_updated: '2025-12-09',
         is_new: false
       },
       {
         id: 'stone-yahtzee', type: 'game', emoji: '🎲', title: 'Stone Yahtzee', href: 'stone-yahtzee.html',
         thumbnail: 'stone-yahtzee.webp',
-        desc: 'Roll stone dice, score combinations, and chase a high score.',
-        tags: ['Dice', 'Strategy', 'Classic'],
+        desc: 'Roll stone dice, score combos and chase a high score.',
+        tags: ['Tabletop', 'Classic'],
         date_added: '2026-10-10', date_updated: '2026-10-10',
         is_new: true
       },
       {
         id: 'chess', type: 'game', emoji: '♞', title: 'Chess', href: 'chess.html',
         thumbnail: 'chess.webp',
-        desc: 'Chess on a warm wooden set in 3D, or a flat travel board. Play a friend on one device or six engines, kitten to old oak.',
-        tags: ['Strategy', 'Classic', '3D'],
+        desc: 'Chess in 3D or on a flat board, with a friend or six engines.',
+        tags: ['Tabletop', '2 Players', '3D'],
         date_added: '2026-12-22', date_updated: '2026-12-22',
         is_new: true
       },
@@ -461,14 +509,14 @@ svg.i.fill { fill: currentColor; }
         id: 'nine-stones', type: 'game', emoji: '🪨', title: 'Nine Stones', href: 'nine-stones.html',
         thumbnail: 'nine-stones.webp',
         desc: 'Nine bite-size stone puzzles.',
-        tags: ['Puzzle', 'Brain Games'],
+        tags: ['Puzzle', 'Relaxing'],
         date_added: '2026-10-23', date_updated: '2026-10-23',
         is_new: true
       },
       {
         id: 'pipes', type: 'game', emoji: '🚿', title: 'Pipes', href: 'pipes.html',
         thumbnail: 'pipes.webp',
-        desc: 'Rotate pipes to route water from source to drain. Low-poly style, dancing caustics.',
+        desc: 'Rotate pipes to route water from source to drain.',
         tags: ['Puzzle', 'Relaxing'],
         date_added: '2025-12-22', date_updated: '2025-12-22',
         is_new: false
@@ -476,85 +524,85 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'fit-shapes', type: 'game', emoji: '🧩', title: 'Fit the Shapes', href: 'fit-the-shapes.html',
         thumbnail: 'fit-shapes.webp',
-        desc: 'Tetris-inspired puzzle with special diamond and lava pieces. Place shapes to clear rows.',
-        tags: ['Puzzle', 'Strategy'],
+        desc: 'Place shapes to clear rows. Mind the diamond and lava.',
+        tags: ['Puzzle'],
         date_added: '2024-02-20', date_updated: '2025-11-02'
       },
       {
         id: 'jigsaw', type: 'game', emoji: '🧩', title: 'Jigsaw Puzzle', href: 'jigsaw.html',
         thumbnail: 'jigsaw.webp',
-        desc: 'Turn any image into a jigsaw of interlocking pieces. Drag, snap, pan and zoom.',
-        tags: ['Puzzle', 'Touch'],
+        desc: 'Turn any picture into a jigsaw. Drag, snap, pan and zoom.',
+        tags: ['Puzzle', 'Relaxing'],
         date_added: '2024-04-10', date_updated: '2025-12-17'
       },
       {
         id: 'caesarcalpuzzle', type: 'game', emoji: '🗓️', title: "Caesar's Calendar", href: 'caesarcalpuzzle.html',
         thumbnail: 'caesarcalpuzzle.webp',
-        desc: "Arrange month, day and weekday tiles to complete Caesar's calendar. A spatial logic puzzle.",
-        tags: ['Puzzle', 'Calendar'],
+        desc: 'Fit month, day and weekday tiles into Caesar\'s calendar.',
+        tags: ['Puzzle'],
         date_added: '2026-01-05', date_updated: '2026-01-05'
       },
       {
         id: 'sudoku', type: 'game', emoji: '🔢', title: 'Neon Sudoku', href: 'sudoku.html',
         thumbnail: 'sudoku.webp',
-        desc: 'Neon-on-charcoal Sudoku with lava cracks, swirling magic effects and candidate toggles.',
-        tags: ['Puzzle', 'Logic', 'Classic'],
+        desc: 'Neon Sudoku with lava cracks and candidate notes.',
+        tags: ['Puzzle', 'Classic'],
         date_added: '2026-03-10', date_updated: '2026-03-10',
         is_new: true
       },
       {
         id: 'merge', type: 'game', emoji: '🔀', title: 'Merge Game', href: 'merge.html',
         thumbnail: 'merge.webp',
-        desc: 'Combine identical items into higher levels. Swipe, click or drag; 11 themes and undo.',
-        tags: ['Puzzle', 'Logic', 'Merge'],
+        desc: 'Merge matching items into higher levels. 11 themes, undo.',
+        tags: ['Puzzle'],
         date_added: '2026-08-01', date_updated: '2026-08-01',
         is_new: true
       },
       {
         id: 'sandfront', type: 'game', emoji: '🏜️', title: 'Sandfront Command', href: 'sandfront.html',
         thumbnail: 'sandfront.webp',
-        desc: 'A crunchy desert RTS with fog of war, control groups, tech and harvesters.',
-        tags: ['Strategy', 'RTS', 'Touch'],
+        desc: 'A crunchy desert RTS with fog of war, tech and harvesters.',
+        tags: ['Strategy'],
         date_added: '2026-03-21', date_updated: '2026-03-21',
         is_new: true
       },
       {
         id: 'sandfront3', type: 'game', emoji: '🪖', title: 'Sandfront III', href: 'sandfront3.html',
         thumbnail: 'sandfront3.webp',
-        desc: 'A tabletop-miniature 3D RTS across four seeded biomes, with AI up to Skynet.',
-        tags: ['Strategy', 'RTS', '3D', 'Touch', 'Gamepad'],
+        desc: 'A tabletop-miniature 3D RTS across four seeded biomes.',
+        tags: ['Strategy', '3D'],
         date_added: '2026-12-05', date_updated: '2026-12-05',
         is_new: true
       },
       {
         id: 'sandfront2', type: 'game', emoji: '🛩️', title: 'Sandfront II', href: 'sandfront2.html',
         thumbnail: 'sandfront.webp',
-        desc: 'Post-apocalyptic RTS: Iron Remnants versus Dust Cartel, with jets, turrets and fog of war.',
-        tags: ['Strategy', 'RTS', 'Touch'],
+        desc: 'A post-apocalyptic RTS with jets, turrets and fog of war.',
+        tags: ['Strategy'],
         date_added: '2026-05-01', date_updated: '2026-05-17',
         is_new: true
       },
       {
         id: 'microcity', type: 'game', emoji: '🏙️', title: 'Micro City', href: 'microcity.html',
         thumbnail: 'microcity.webp',
-        desc: 'A living ink-and-acrylic city. Follow anyone and peek into lit windows as days unfold.',
-        tags: ['Simulation', 'Idle', 'Touch'],
+        desc: 'A living painted city. Follow anyone, peek in windows.',
+        tags: ['Simulation', 'Idle', 'Relaxing'],
         date_added: '2026-04-09', date_updated: '2026-11-28',
         is_new: true
       },
       {
         id: 'terrarium', type: 'game', emoji: '🌿', title: 'Tiny Terrarium', href: 'terrarium.html',
         thumbnail: 'terrarium.webp',
-        desc: 'A cosy glass tank where mundane and magical creatures potter through their tiny days.',
-        tags: ['Idle', 'Cosy', 'Sandbox'],
+        desc: 'A cosy glass tank of mundane and magical tiny creatures.',
+        tags: ['Simulation', 'Idle', 'Relaxing'],
         date_added: '2026-04-15', date_updated: '2026-04-15',
         is_new: true
       },
       {
         id: 'rivercrossing', type: 'game', emoji: '🚣', title: 'River Crossing', href: 'rivercrossing.html',
         thumbnail: 'rivercrossing.webp',
-        desc: 'Ferry wolf, goat, and cabbage safely across.',
-        tags: ['Puzzle', 'Logic', 'Classic'],
+        desc: 'Ferry the wolf, goat and cabbage safely across.',
+        tags: ['Puzzle', 'Classic'],
         date_added: '2026-02-27', date_updated: '2026-02-27',
         is_new: true,
         video: {
@@ -568,8 +616,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'oxtrail', type: 'game', emoji: '🐂', title: 'Ox Trail', href: 'oxtrail.html',
         thumbnail: 'oxtrail.webp',
-        desc: 'Lead your ox wagon across the frontier. Hunt, fish, trade and survive the wilderness.',
-        tags: ['Adventure', 'Strategy', 'Survival'],
+        desc: 'Lead an ox wagon west. Hunt, fish, trade and survive.',
+        tags: ['Survival', 'Adventure'],
         date_added: '2026-03-01', date_updated: '2026-03-01',
         is_new: true,
         video: {
@@ -585,30 +633,30 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'kungfu', type: 'game', emoji: '🥋', title: 'Iron Fist Arena', href: 'kungfu.html',
         thumbnail: 'kungfu.webp',
-        desc: 'A 1v1 martial-arts fighting game. Defeat opponents and become champion, on keyboard or gamepad.',
-        tags: ['Action', 'Fighting', 'Arcade'],
+        desc: 'Martial-arts duels against the computer or a friend.',
+        tags: ['Action', '2 Players'],
         date_added: '2025-11-30', date_updated: '2026-02-06',
         is_new: false
       },
       {
         id: 'ballistic', type: 'game', emoji: '🎯', title: 'Ballistic Warfare', href: 'ballistic.html',
         thumbnail: 'ballistic.webp',
-        desc: 'Turn-based artillery duel featuring rolling grenades, homing missiles, destructible terrain, and mobile-friendly controls.',
-        tags: ['Artillery', 'Physics', 'Multiplayer'],
+        desc: 'Turn-based artillery duels on terrain that breaks apart.',
+        tags: ['Action', '2 Players'],
         date_added: '2024-03-15', date_updated: '2025-11-02'
       },
       {
         id: 'scroller', type: 'game', emoji: '🚀', title: 'Space Scroller', href: 'space-scroller.html',
         thumbnail: 'scroller.webp',
-        desc: 'A 3D vertical shooter. Fly a fighter built from modules over seeded worlds, land on carriers and airstrips between sorties, and refit while the deck crew bring the crates.',
-        tags: ['Action', 'Shooter', '3D', 'Space'],
+        desc: 'A 3D shooter: fly a modular fighter over seeded worlds.',
+        tags: ['Action', 'Space', '3D'],
         date_added: '2024-01-20', date_updated: '2026-12-21'
       },
       {
         id: 'hands-ping-pong', type: 'game', emoji: '🏓', title: 'Hands Ping Pong', href: 'hands-ping-pong.html',
         thumbnail: 'hands-ping-pong.webp',
-        desc: 'Play ping pong with your hands! One or two players via webcam hand tracking.',
-        tags: ['Arcade', 'Camera', 'Multiplayer'],
+        desc: 'Ping pong with your hands, by webcam. One or two players.',
+        tags: ['Action', 'Camera', '2 Players'],
         date_added: '2025-12-07', date_updated: '2025-12-07',
         is_new: false
       },
@@ -617,54 +665,54 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'cavelife', type: 'game', emoji: '🍄', title: 'Cavelife', href: 'cavelife.html',
         thumbnail: 'cavelife.webp',
-        desc: 'Live deep underground as a small goblin. Shape the rock into rooms, grow glowing gardens, dam water and lava, mirror the daylight down. Can be played by ear.',
-        tags: ['3D', 'Survival', 'Building', 'Procedural', 'Accessible'],
+        desc: 'Dig a goblin home deep underground. Playable by ear.',
+        tags: ['Survival', 'Simulation', '3D'],
         date_added: '2026-12-12', date_updated: '2026-12-12',
         is_new: true
       },
       {
         id: 'spacetrader2', type: 'game', emoji: '🪐', title: 'Space Trader 2', href: 'spacetrader2.html',
         thumbnail: 'spacetrader2.webp',
-        desc: 'Walk your own ship in 3D, phone your crew and the traders who pull alongside, haggle over crates and hop by hyperspace across endless solar systems. Nobody fires a shot.',
-        tags: ['3D', 'Trading', 'Space', 'Procedural', 'Gamepad'],
+        desc: 'Walk your ship in 3D, haggle, and hop between stars.',
+        tags: ['Space', 'Adventure', '3D'],
         date_added: '2026-12-17', date_updated: '2026-12-17',
         is_new: true
       },
       {
         id: 'space-trader', type: 'game', emoji: '🛸', title: 'Space Trader', href: 'space-trader.html',
         thumbnail: 'space-trader.webp',
-        desc: 'Retro space trading in a procedural galaxy. Trade, haggle, refuel and travel between systems.',
-        tags: ['Trading', 'Procedural', 'Space', 'Retro'],
+        desc: 'Retro trading in a procedural galaxy. Haggle and travel.',
+        tags: ['Space', 'Retro'],
         date_added: '2023-12-01', date_updated: '2025-11-23'
       },
       {
         id: 'postapocspace', type: 'game', emoji: '☢️', title: 'POST//APOC SPACE', href: 'postapocspace.html',
         thumbnail: 'postapocspace.webp',
-        desc: 'Rust-bucket cyberpunk ship sim. Walk crew between decks, build modules, trade, survive pirates.',
-        tags: ['Simulation', 'Crew', 'Space', 'AI Agents', 'Building'],
+        desc: 'A cyberpunk ship sim: crew, modules, trade and pirates.',
+        tags: ['Space', 'Simulation'],
         date_added: '2026-09-26', date_updated: '2026-09-26',
         is_new: true
       },
       {
         id: 'space-explorer', type: 'game', emoji: '🛰️', title: 'Space Explorer', href: 'space-explorer-v2.html',
         thumbnail: 'space-explorer.webp',
-        desc: 'A shipboard idle space adventure. Manage modules, explore anomalies and delegate to your crew.',
-        tags: ['Idle', 'Automation', 'Crew', 'Space'],
+        desc: 'An idle space adventure: explore anomalies with your crew.',
+        tags: ['Space', 'Idle'],
         date_added: '2026-01-16', date_updated: '2026-02-10',
         is_new: false
       },
       {
         id: 'fossil', type: 'game', emoji: '🦴', title: 'Fossil Hunter', href: 'fossil.html',
         thumbnail: 'fossil.webp',
-        desc: 'Archaeological discovery game with realistic sand brushing mechanics. Excavate ancient fossils.',
-        tags: ['Archaeology', 'Discovery', 'Educational'],
+        desc: 'Brush away the sand to uncover ancient fossils.',
+        tags: ['Learning', 'Relaxing'],
         date_added: '2024-09-10', date_updated: '2025-11-02'
       },
       {
         id: 'fossil2', type: 'game', emoji: '🦴', title: 'Fossil Hunter II', href: 'fossil2.html',
         thumbnail: 'fossil2.webp',
-        desc: 'Brush sand from procedurally built 3D skeletons, photograph and measure them, then write to newspapers, journals, museums and collectors to fund the next dig. 1924, in a leather field kit.',
-        tags: ['3D', 'Archaeology', 'Discovery', 'Procedural', 'Educational'],
+        desc: '1924: brush sand from 3D skeletons and sell your finds.',
+        tags: ['Learning', '3D'],
         date_added: '2026-12-11', date_updated: '2026-12-11',
         is_new: true
       },
@@ -673,8 +721,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'portals', type: 'game', emoji: '🔵', title: 'Portals', href: 'portals.html',
         thumbnail: 'portals.webp',
-        desc: 'Portal-gun tech demo in a procedural test chamber. Fire linked portals, keep your momentum.',
-        tags: ['3D', 'Procedural', 'Tech Demo'],
+        desc: 'A portal-gun demo: fire linked portals, keep momentum.',
+        tags: ['Experimental', '3D'],
         date_added: '2026-03-07', date_updated: '2026-03-07',
         is_tech_demo: true,
         is_new: true
@@ -682,8 +730,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'airmail', type: 'game', emoji: '✉️', title: 'Airmail', href: 'airmail.html',
         thumbnail: 'airmail.webp',
-        desc: 'Fly a tiny yellow biplane, call ahead on the radio, and deliver hand-stamped letters.',
-        tags: ['3D', 'Flight', 'Procedural', 'Tech Demo'],
+        desc: 'Fly a tiny biplane and deliver hand-stamped letters.',
+        tags: ['Experimental', '3D'],
         date_added: '2026-05-04', date_updated: '2026-05-04',
         is_tech_demo: true,
         is_new: true
@@ -691,8 +739,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'hand-track', type: 'tool', emoji: '🖐️', title: 'Hand Track', href: 'hand-track.html',
         thumbnail: 'hand-track.webp',
-        desc: 'Webcam hand-tracking tech demo. Detects pinch, grab, point and peace-sign gestures in 3D.',
-        tags: ['3D', 'Camera', 'Tech Demo'],
+        desc: 'Webcam hand tracking: pinch, grab, point and peace.',
+        tags: ['Experimental', 'Camera'],
         date_added: '2025-12-07', date_updated: '2025-12-07',
         is_tech_demo: true,
         is_new: false
@@ -700,8 +748,8 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'prompt-chat', type: 'tool', emoji: '🤖', title: 'Prompt Chat Lab', href: 'prompt-chat.html',
         thumbnail: 'prompt-chat.webp',
-        desc: 'Chat with the AI model built into Chrome. No API keys, no server.',
-        tags: ['AI', 'On-Device', 'Tech Demo'],
+        desc: 'Chat with the AI built into Chrome. No keys, no server.',
+        tags: ['Experimental'],
         date_added: '2026-05-30', date_updated: '2026-11-27',
         is_new: true,
         is_tech_demo: true
@@ -711,56 +759,56 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'track-layout', type: 'tool', emoji: '🚂', title: 'Track Layout', href: 'track-layout.html',
         thumbnail: 'track-layout.webp',
-        desc: 'Lay a model railway in 3D from real OO, HO, N and O track parts, then run many trains at once from a row of controllers.',
-        tags: ['Creative', 'Simulation', '3D', 'Building'],
+        desc: 'Build a 3D model railway from real track and run trains.',
+        tags: ['Creative', 'Simulation', '3D'],
         date_added: '2026-12-22', date_updated: '2026-12-22',
         is_new: true
       },
       {
         id: 'seedfield', type: 'tool', emoji: '🏞️', title: 'Seedfield', href: 'seedfield.html',
         thumbnail: 'seedfield.webp',
-        desc: 'Type or roll a seed to paint a watercolour countryside, then zoom, pan or run it as a screensaver.',
-        tags: ['Creative', 'Generative', 'Relaxing'],
+        desc: 'Roll a seed to paint a watercolour countryside.',
+        tags: ['Creative', 'Relaxing'],
         date_added: '2026-12-08', date_updated: '2026-12-08',
         is_new: true
       },
       {
         id: 'letter', type: 'tool', emoji: '✉️', title: 'Letter Writer', href: 'letter.html',
         thumbnail: 'letter.webp',
-        desc: 'Write letters the old-fashioned way on lined paper with ink colors and pinch-zoom.',
-        tags: ['Writing', 'Creative', 'Touch'],
+        desc: 'Write letters on lined paper in coloured inks.',
+        tags: ['Creative'],
         date_added: '2025-12-09', date_updated: '2025-12-09',
         is_new: false
       },
       {
         id: 'bird-optics', type: 'tool', emoji: '🪶', title: 'Bird Optics Lab', href: 'bird-optics.html',
         thumbnail: 'bird-optics.webp',
-        desc: 'Preview how binocular and monocular specs change bird size, field width and brightness.',
-        tags: ['Birding', 'Visualizer', 'Shopping', 'Tool'],
+        desc: 'Compare binoculars by how big and bright a bird looks.',
+        tags: ['Learning', 'Utility'],
         date_added: '2026-05-24', date_updated: '2026-05-24',
         is_new: true
       },
       {
         id: 'badges', type: 'tool', emoji: '🪡', title: 'Badge Generator', href: 'badges.html',
         thumbnail: 'badges.webp',
-        desc: 'Turn images into embroidered badge patches. Crop, posterize, and export as PNG.',
-        tags: ['Creative', 'Image', 'Tool'],
+        desc: 'Turn pictures into embroidered badge patches.',
+        tags: ['Creative'],
         date_added: '2025-12-15', date_updated: '2025-12-16',
         is_new: false
       },
       {
         id: 'hologram', type: 'tool', emoji: '✨', title: 'Hologram Card', href: 'hologram.html',
         thumbnail: 'hologram.webp',
-        desc: 'Turn any image into a tiltable holographic card with rainbow foil and parallax.',
-        tags: ['Creative', 'Image', 'Effect'],
+        desc: 'Turn a picture into a tilting holographic foil card.',
+        tags: ['Creative'],
         date_added: '2026-01-01', date_updated: '2026-01-01',
         is_new: false
       },
       {
         id: 'hologram-depth', type: 'tool', emoji: '🧪', title: 'Hologram Depth', href: 'hologram-depth.html',
         thumbnail: 'hologram-depth.webp',
-        desc: 'Experimental: AI depth estimation turns any photo into a true 3D holographic card.',
-        tags: ['Creative', 'Image', '3D', 'AI'],
+        desc: 'AI depth turns a photo into a true 3D hologram card.',
+        tags: ['Creative', 'Experimental'],
         date_added: '2026-01-01', date_updated: '2026-01-02',
         is_new: false,
         is_tech_demo: true
@@ -768,15 +816,15 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'voxel', type: 'tool', emoji: '🧊', title: 'Voxel Paint Studio', href: 'voxel-paint.html',
         thumbnail: 'voxel.webp',
-        desc: 'Build illuminated 3D voxel dioramas with lighting controls, SSAO, a nav cube and export.',
-        tags: ['3D', 'Creative', 'Tool'],
+        desc: 'Build lit 3D voxel dioramas and export them.',
+        tags: ['Creative', '3D'],
         date_added: '2024-05-15', date_updated: '2025-11-09'
       },
       {
         id: 'spinners', type: 'tool', emoji: '🎡', title: 'Smart Spinners', href: 'spinners.html',
         thumbnail: 'spinners.webp',
-        desc: 'Create unlimited custom spin wheels with per-wheel palettes, spin physics and accessible results.',
-        tags: ['Randomizer', 'Classroom', 'Utility'],
+        desc: 'Make custom spin wheels for picking names and choices.',
+        tags: ['Utility'],
         date_added: '2025-10-20', date_updated: '2025-11-22',
         is_new: false
       },
@@ -785,38 +833,38 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'dictaphone', type: 'tool', emoji: '🎙️', title: 'Dictaphone', href: 'dictaphone.html',
         thumbnail: 'dictaphone.webp',
-        desc: 'Professional audio recording tool with real-time position seeking, volume control, and export capabilities.',
-        tags: ['Audio', 'Recording', 'Utility'],
+        desc: 'Record audio, seek, set the volume and export.',
+        tags: ['Audio', 'Utility'],
         date_added: '2024-02-01', date_updated: '2025-11-02'
       },
       {
         id: 'am-radio', type: 'tool', emoji: '📻', title: 'AM Radio Console', href: 'am-radio.html',
         thumbnail: 'am-radio.webp',
-        desc: 'Play any audio loop through a vintage AM receiver with tuning static and gauges.',
-        tags: ['Audio', 'Retro', 'Visualizer'],
+        desc: 'Play any sound through a vintage AM radio, static and all.',
+        tags: ['Audio', 'Retro'],
         date_added: '2025-08-15', date_updated: '2025-11-13',
         is_new: false
       },
       {
         id: 'rpm', type: 'tool', emoji: '💿', title: 'RPM Disc Encoder', href: 'rpm.html',
         thumbnail: 'rpm.webp',
-        desc: 'Encode short audio clips into a visual "RPM" disc PNG and decode them back.',
-        tags: ['Audio', 'Tool', 'Experimental'],
+        desc: 'Encode short sounds into a disc picture, and back.',
+        tags: ['Audio', 'Codes'],
         date_added: '2024-03-01', date_updated: '2025-11-02'
       },
       {
         id: 'tapcode', type: 'tool', emoji: '👆', title: 'Tap Code', href: 'tapcode.html',
         thumbnail: 'tapcode.webp',
-        desc: 'Encode and decode Polybius square tap code. Send as audio taps, receive by recording.',
-        tags: ['Audio', 'Communication', 'Cipher'],
+        desc: 'Encode, tap out and decode Polybius tap code by sound.',
+        tags: ['Codes', 'Audio'],
         date_added: '2026-01-10', date_updated: '2026-01-10',
         is_new: false
       },
       {
         id: 'kalimba', type: 'tool', emoji: '🎹', title: 'Kalimba Simulator', href: 'kalimba.html',
         thumbnail: 'kalimba.webp',
-        desc: 'A 17-key kalimba with physics-based audio synthesis. Click or drag across the tines.',
-        tags: ['Audio', 'Music', 'Instrument'],
+        desc: 'A 17-key kalimba with physics-based sound.',
+        tags: ['Audio', 'Relaxing'],
         date_added: '2026-08-31', date_updated: '2026-08-31',
         is_new: true
       },
@@ -825,31 +873,31 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'po', type: 'tool', emoji: '🗂️', title: 'Personal Organiser', href: 'po.html',
         thumbnail: 'po.webp',
-        desc: 'Complete productivity suite with accessible material UI. Manage notes, calendar events, tasks, cards.',
-        tags: ['Productivity', 'Utility', 'Local'],
+        desc: 'Notes, calendar, tasks and cards in one organiser.',
+        tags: ['Utility'],
         date_added: '2024-01-05', date_updated: '2025-11-17'
       },
       {
         id: 'timers', type: 'tool', emoji: '⏱️', title: 'Timers Studio', href: 'timers.html',
         thumbnail: 'timers.webp',
-        desc: 'Run infinite countdown timers with customizable durations, per-timer sound/notification overrides.',
-        tags: ['Productivity', 'Utility'],
+        desc: 'Run many countdown timers, each with its own sound.',
+        tags: ['Utility'],
         date_added: '2025-10-25', date_updated: '2025-11-26',
         is_new: false
       },
       {
         id: 'density', type: 'tool', emoji: '🧱', title: 'Density', href: 'density.html',
         thumbnail: 'density.webp',
-        desc: 'Customizable widget dashboard: spinners, timers, tasks, markdown notepad, audio player and themes.',
-        tags: ['Productivity', 'Widgets', 'Dashboard'],
+        desc: 'A dashboard of widgets: timers, tasks, notes and music.',
+        tags: ['Utility'],
         date_added: '2025-12-23', date_updated: '2026-01-11',
         is_new: false
       },
       {
         id: 'feedcycle', type: 'tool', emoji: '🌀', title: 'Feed Cycle', href: 'feedcycle.html',
         thumbnail: 'feedcycle.webp',
-        desc: 'Local-first RSS/Atom reader with OPML tools, media playback, smart tagging, filters, and themes.',
-        tags: ['Reader', 'Utility', 'Local'],
+        desc: 'A local-first RSS and Atom reader with OPML import.',
+        tags: ['Utility'],
         date_added: '2023-11-01', date_updated: '2025-12-30',
         is_tech_demo: true,
         is_new: false
@@ -859,39 +907,39 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'starmap', type: 'tool', emoji: '🛰️', title: 'Space Trader Starmap', href: 'space-trader-db.html',
         thumbnail: 'starmap.webp',
-        desc: 'Explore the procedural galaxy from Space Trader with zoomable starmaps, orbit lighting, and search.',
-        tags: ['Space', 'Atlas', 'Reference'],
+        desc: 'Zoom around Space Trader\'s galaxy and search its stars.',
+        tags: ['Space'],
         date_added: '2025-09-01', date_updated: '2025-11-12',
         is_new: false
       },
       {
         id: 'qrloop', type: 'tool', emoji: '🔄', title: 'QR Loop', href: 'qrloop.html',
         thumbnail: 'qrloop.webp',
-        desc: 'Transfer files of any size by cycling through a loop of QR codes.',
-        tags: ['QR Code', 'Utility', 'Transfer'],
+        desc: 'Send files of any size as a loop of QR codes.',
+        tags: ['Codes', 'Camera'],
         date_added: '2024-06-01', date_updated: '2025-12-17'
       },
       {
         id: 'qrstudio', type: 'tool', emoji: '🔳', title: 'QR Studio', href: 'qrstudio.html',
         thumbnail: 'qrstudio.webp',
-        desc: 'Design QR codes for links, Wi-Fi and contacts. Export, print or scan to edit.',
-        tags: ['QR Code', 'Utility', 'Creative'],
+        desc: 'Design QR codes for links, Wi-Fi and contacts.',
+        tags: ['Codes', 'Creative'],
         date_added: '2026-11-27', date_updated: '2026-11-27',
         is_new: true
       },
       {
         id: 'onetimepad', type: 'tool', emoji: '🔐', title: 'One-Time Pad', href: 'onetimepad.html',
         thumbnail: 'onetimepad.webp',
-        desc: 'A WWII field cipher set. Make pads, hand them over by QR, encipher with perfect secrecy, and learn how it works.',
-        tags: ['Cipher', 'Education', 'QR Code'],
+        desc: 'Make WWII-style cipher pads and learn perfect secrecy.',
+        tags: ['Codes', 'Learning'],
         date_added: '2026-12-09', date_updated: '2026-12-09',
         is_new: true
       },
       {
         id: 'pb100', type: 'tool', emoji: '🧮', title: 'PB-100', href: 'pb100.html',
         thumbnail: 'pb100.webp',
-        desc: 'The 1982 pocket computer, key for key. Type in BASIC listings from the time and run them at their original speed.',
-        tags: ['Retro', 'Education', 'Utility'],
+        desc: 'The 1982 pocket computer, key for key. Run old BASIC.',
+        tags: ['Retro', 'Learning'],
         date_added: '2026-12-14', date_updated: '2026-12-14',
         is_new: true
       }
@@ -899,12 +947,17 @@ svg.i.fill { fill: currentColor; }
       {
         id: 'zener', type: 'game', emoji: '🎴', title: 'Zener Cards', href: 'zener.html',
         thumbnail: 'zener.webp',
-        desc: 'Classic Zener card test. Draw random ESP cards, or switch to an Uno deck.',
-        tags: ['Cards', 'Tool'],
+        desc: 'Draw random ESP test cards, or switch to an Uno deck.',
+        tags: ['Tabletop'],
         date_added: '2025-12-29', date_updated: '2025-12-29',
         is_new: false
       }
     ];
+/** the whole tag vocabulary, in the order the tag row shows it: what a thing is first, then how it feels or what it needs.
+    Give each item one to three of these, the most telling first (a card shows one line of tags). */
+const TAG_ORDER = ['Puzzle', 'Tabletop', 'Strategy', 'Action', 'Adventure', 'Survival', 'Simulation', 'Idle', 'Space', 'Creative', 'Audio', 'Codes',
+  'Learning', 'Utility', 'Seasonal', 'Relaxing', 'Classic', 'Retro', '3D', '2 Players', 'Camera', 'Experimental'];
+DATA.forEach(d => d.tags.forEach(t => { if (!TAG_ORDER.includes(t)) console.warn(`Tag "${t}" on ${d.id} is not in TAG_ORDER, so it has no filter.`); }));
 
 // =============================================================================
 // §4 UTILITIES
@@ -929,7 +982,13 @@ const ICON = {
   heart: S(p(HEART)), heartOn: S(p(HEART), 'i fill'),
   settings: S(p('M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1') + '<circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
   lock: S(LOCK_BODY + p('M8 11V7a4 4 0 0 1 8 0v4')), unlock: S(LOCK_BODY + p('M8 11V7a4 4 0 0 1 7.7-1.5')),
+  grip: S('<circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/>', 'i fill'),
   share: S('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>' + p('M8.6 13.5l6.8 4M15.4 6.5l-6.8 4')),
+  film: S('<rect x="3" y="4" width="18" height="16" rx="2"/>' + p('M7 4v16M17 4v16M3 8h4M3 12h4M3 16h4M17 8h4M17 12h4M17 16h4')),
+  sort: S(p('M4 6h16M4 12h11M4 18h6')),
+  all: S('<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>'),
+  games: S(p('M6 8h12a4 4 0 0 1 4 4v2a3 3 0 0 1-5.3 1.9L15 14H9l-1.7 1.9A3 3 0 0 1 2 14v-2a4 4 0 0 1 4-4z') + p('M7 10.5v3M5.5 12h3M15.5 11h.01M17.5 13h.01')),
+  tools: S(p('M14.7 6.3a4 4 0 0 0-5.4 5.1L4 16.7 7.3 20l5.3-5.3a4 4 0 0 0 5.1-5.4l-2.5 2.5-2.4-.6-.6-2.4z')),
   play: S('<circle cx="12" cy="12" r="9"/>' + p('M10 8.5l5.5 3.5-5.5 3.5z')),
   sun: S('<circle cx="12" cy="12" r="4"/>' + p('M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4')),
   moon: S(p('M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z')), auto: S('<circle cx="12" cy="12" r="9"/>' + p('M12 3a9 9 0 0 1 0 18z'), 'i'),
@@ -995,7 +1054,7 @@ const LAYERS = {
 const GAMEPAD = {
   prev: [], depth: [], raf: 0,
   init() { addEventListener('gamepadconnected', () => { if (!this.raf) this.loop(); toast('Controller connected: D-pad to move, A to open, B to go back.'); }); },
-  focusables() { const root = LAYERS.top() ? LAYERS.top().el : $('#app'); return $$('button:not([disabled]), input, select, a[href], [tabindex="0"]', root).filter(e => e.offsetParent !== null); },
+  focusables() { const root = LAYERS.top() ? LAYERS.top().el : $('#app'); return $$('button:not([disabled]), input, select, a[href], [tabindex="0"]', root).filter(e => e.offsetParent !== null && e.tabIndex >= 0); },
   move(d) { const f = this.focusables(); if (!f.length) return; const i = f.indexOf(document.activeElement); const n = f[Math.max(0, Math.min(f.length - 1, i < 0 ? 0 : i + d))]; n.focus(); n.scrollIntoView({ block: 'nearest' }); },
   /** jump between cards (up/down) so the D-pad does not crawl through every button */
   moveCard(d) {
@@ -1007,12 +1066,20 @@ const GAMEPAD = {
     if (n) { n.focus(); n.scrollIntoView({ block: 'nearest' }); } else if (d < 0) $('#q').focus();
   },
   fire(b) {
+    if (ARRANGE.held && !LAYERS.stack.length) {   // a held card: the D-pad moves it, B puts it back, A drops it (A clicks the grip)
+      const cols = ARRANGE.cols(), d = { 12: -cols, 13: cols, 14: -1, 15: 1 }[b];
+      if (d) return ARRANGE.step(d);
+      if (b === 1) return ARRANGE.putBack();
+    }
     if (b === 12) this.moveCard(-1); else if (b === 13) this.moveCard(1);
     else if (b === 14) this.move(-1); else if (b === 15) this.move(1);
-    else if (b === 0) { const a = document.activeElement; if (a && a !== document.body && a.click) a.click(); }
+    else if (b === 0) { const a = document.activeElement;
+      if (a && a.id === 'sort-sel') { STATE.sort = SORTS[(SORTS.indexOf(STATE.sort) + 1) % SORTS.length]; saveUI(); render(); toast(`Order: ${a.selectedOptions[0].text}`); }
+      else if (a && a !== document.body && a.click) a.click(); }
     else if (b === 1) { if (LAYERS.stack.length) LAYERS.back(); }
     else if (b === 2 && !LAYERS.stack.length) { const c = document.activeElement && document.activeElement.closest && document.activeElement.closest('.card'); if (c) $('.fav', c).click(); }
     else if ((b === 4 || b === 5) && !LAYERS.stack.length) LIST.cycleType(b === 5 ? 1 : -1);
+    else if ((b === 6 || b === 7) && !LAYERS.stack.length) LIST.cycleTag(b === 7 ? 1 : -1);
     else if (b === 9) openSettings();
   },
   loop() {
@@ -1028,10 +1095,10 @@ const GAMEPAD = {
 // =============================================================================
 // §6 STATE
 // =============================================================================
-const LS = { fav: 'idlegames-favorites', ui: 'idlegames-ui-state', theme: 'launcher-theme', sched: 'idlegames-parental-schedule' };
-const STATE = { search: '', sort: 'unsorted', category: 'all', favoritesOnly: false, favorites: new Set() };
-const SORTS = ['unsorted', 'newest', 'updated', 'name'];
-const TAGS = [...new Set(DATA.flatMap(d => d.tags))].sort((a, b) => a.localeCompare(b));
+const LS = { fav: 'idlegames-favorites', ui: 'idlegames-ui-state', theme: 'launcher-theme', sched: 'idlegames-parental-schedule', order: 'idlegames-custom-order' };
+const STATE = { search: '', sort: 'unsorted', category: 'all', tag: '', favoritesOnly: false, favorites: new Set() };
+const SORTS = ['unsorted', 'newest', 'updated', 'name', 'custom'];
+const TAGS = TAG_ORDER.filter(t => DATA.some(d => d.tags.includes(t)));   // only tags something wears
 
 function loadState() {
   const ids = new Set(DATA.map(d => d.id)), saved = store.json(LS.fav, []);
@@ -1040,11 +1107,35 @@ function loadState() {
   if (!Array.isArray(saved) || clean.length !== saved.length) saveFavorites();   // drop ids that no longer exist
   const ui = store.json(LS.ui, {});
   if (SORTS.includes(ui.sort)) STATE.sort = ui.sort;
-  if (ui.category === 'all' || ui.category === 'game' || ui.category === 'tool' || TAGS.includes(ui.category)) STATE.category = ui.category;
+  if (ui.category === 'all' || ui.category === 'game' || ui.category === 'tool') STATE.category = ui.category;   // older saves kept a tag here: it is dropped
+  if (TAGS.includes(ui.tag)) STATE.tag = ui.tag;
   if (typeof ui.favoritesOnly === 'boolean') STATE.favoritesOnly = ui.favoritesOnly;
 }
 const saveFavorites = () => store.set(LS.fav, JSON.stringify([...STATE.favorites]));
-const saveUI = () => store.set(LS.ui, JSON.stringify({ sort: STATE.sort, category: STATE.category, favoritesOnly: STATE.favoritesOnly }));
+const saveUI = () => store.set(LS.ui, JSON.stringify({ sort: STATE.sort, category: STATE.category, tag: STATE.tag, favoritesOnly: STATE.favoritesOnly }));
+
+/** "My order": the saved ranking, completed with anything added to the catalogue since (placed after its curated neighbour) */
+const ORDER = {
+  list: null, rank: null,
+  get() {
+    if (this.list) return this.list;
+    const ids = DATA.map(d => d.id), known = new Set(ids), saved = store.json(LS.order, []);
+    const out = Array.isArray(saved) ? saved.filter((id, i) => known.has(id) && saved.indexOf(id) === i) : [], placed = new Set(out);
+    ids.forEach((id, i) => {
+      if (placed.has(id)) return;
+      let j = i - 1; while (j >= 0 && !placed.has(ids[j])) j--;
+      out.splice(j < 0 ? 0 : out.indexOf(ids[j]) + 1, 0, id); placed.add(id);
+    });
+    this.list = out; this.rank = new Map(out.map((id, i) => [id, i])); return out;
+  },
+  rankOf(id) { this.get(); return this.rank.get(id); },
+  /** the shown items trade the places they held among themselves; items filtered out keep theirs */
+  place(shownIds) { const full = this.get().slice(), shown = new Set(shownIds); let k = 0; full.forEach((id, i) => { if (shown.has(id)) full[i] = shownIds[k++]; }); this.save(full); },
+  save(list) { store.set(LS.order, JSON.stringify(list)); this.forget(); },
+  forget() { this.list = this.rank = null; },
+  saved() { return store.get(LS.order) != null; },
+  reset() { try { localStorage.removeItem(LS.order); } catch (e) { /* ignore */ } this.forget(); },
+};
 
 const THEME = {
   media: matchMedia('(prefers-color-scheme: dark)'),
@@ -1108,18 +1199,20 @@ function hue(id) { let x = 0; for (const c of id) x = (x * 31 + c.charCodeAt(0))
 
 const LIST = {
   cache: new Map(), adminMode: null, lastKey: null, total: 0,
-  visible() {
-    const hidden = PARENTAL.hider(), q = STATE.search.trim().toLowerCase();
-    const base = DATA.filter(i => isAvailable(i) && !hidden(i.href));
-    this.total = base.length;
-    const items = base.filter(i => {
-      if (q && !(i.title.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q) || i.tags.some(t => t.toLowerCase().includes(q)))) return false;
-      if (STATE.category === 'game' || STATE.category === 'tool') { if (i.type !== STATE.category) return false; }
-      else if (STATE.category !== 'all' && !i.tags.includes(STATE.category)) return false;
-      if (STATE.favoritesOnly && !STATE.favorites.has(i.id)) return false;
-      return true;
-    });
-    const by = { newest: (a, b) => b.date_added.localeCompare(a.date_added), updated: (a, b) => b.date_updated.localeCompare(a.date_updated), name: (a, b) => a.title.localeCompare(b.title) }[STATE.sort];
+  /** everything this person may see right now (season, parental lock) */
+  base() { const hidden = PARENTAL.hider(), b = DATA.filter(i => isAvailable(i) && !hidden(i.href)); this.total = b.length; return b; },
+  /** passes the search, type, tag and favourites filters */
+  passes(i, q) {
+    if (q && !(i.title.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q) || i.tags.some(t => t.toLowerCase().includes(q)))) return false;
+    if ((STATE.category === 'game' || STATE.category === 'tool') && i.type !== STATE.category) return false;
+    if (STATE.tag && !i.tags.includes(STATE.tag)) return false;
+    if (STATE.favoritesOnly && !STATE.favorites.has(i.id)) return false;
+    return true;
+  },
+  visible(base, q) {
+    const items = base.filter(i => this.passes(i, q));
+    const by = { newest: (a, b) => b.date_added.localeCompare(a.date_added), updated: (a, b) => b.date_updated.localeCompare(a.date_updated),
+      name: (a, b) => a.title.localeCompare(b.title), custom: (a, b) => ORDER.rankOf(a.id) - ORDER.rankOf(b.id) }[STATE.sort];
     return by ? items.sort(by) : items;
   },
   card(item) {
@@ -1131,7 +1224,15 @@ const LIST = {
         : h('span', { class: 'mono', style: `--hue:${hue(item.id)}`, 'aria-hidden': 'true', text: monogram(item.title) }),
       badge);
     const fav = h('button', { class: 'btn icon ghost fav', type: 'button', 'aria-label': `Favourite: ${item.title}`, onclick: () => this.toggleFav(item.id) });
-    const doc = hasVideo(item) ? h('button', { class: 'btn ghost doc', type: 'button', html: btnHTML(ICON.play, item.video.label || 'Watch'), title: item.video.title || item.title, onclick: () => openVideo(item) }) : null;
+    // a tag shows everything else that wears it; pressed again (here or on the chip by the count) it lets go
+    const tags = h('span', { class: 'tags' }, item.tags.map(t => h('button', { class: 'tag', type: 'button', 'data-tag': t, 'aria-pressed': 'false', title: `Show everything tagged ${t}`, text: t, onclick: () => setTag(t) })));
+    const grip = h('button', { class: 'btn icon ghost grip', type: 'button', 'aria-pressed': 'false', 'aria-label': `Move ${item.title}`, title: 'Drag to move. Keys: Space, then the arrows.', html: ICON.grip });
+    grip.addEventListener('pointerdown', e => ARRANGE.press(e, c));
+    grip.addEventListener('click', e => { if (e.detail === 0) ARRANGE.toggleHold(c); });   // keyboard, controller (pointer taps are handled by press)
+    grip.addEventListener('keydown', e => ARRANGE.key(e, c));
+    grip.addEventListener('blur', () => { if (!ARRANGE.moving && ARRANGE.held && ARRANGE.held.card === c) ARRANGE.drop(); });
+    const doc = hasVideo(item) ? h('button', { class: 'btn icon ghost doc', type: 'button', html: ICON.film, title: `${item.video.label || 'Watch'}: ${item.video.title || item.title}`,
+      'aria-label': `${item.video.label || 'Watch'}: ${item.video.title || item.title}`, onclick: () => openVideo(item) }) : null;   // an icon, so the tags keep their line
     let adm = null;
     if (this.adminMode) {
       const box = h('input', { type: 'checkbox', checked: PARENTAL.allowedMap()[item.href] !== false });
@@ -1141,7 +1242,7 @@ const LIST = {
     c = h('article', { class: 'card', 'data-id': item.id },
       h('a', { class: 'go', href: item.href }, thumb,
         h('span', { class: 'txt' }, h('h3', { text: item.title }), h('span', { class: 'desc', text: item.desc }))),
-      h('div', { class: 'foot' }, h('span', { class: 'tags' }, item.tags.map(t => h('span', { class: 'tag', text: t }))), doc, fav),
+      h('div', { class: 'foot' }, tags, doc, fav), grip,
       adm);
     if (adm && PARENTAL.allowedMap()[item.href] === false) c.classList.add('hidden-kid');
     this.paintFav(c, item.id);
@@ -1158,10 +1259,161 @@ const LIST = {
     }
   },
   cycleType(d) { const order = ['all', 'game', 'tool'], i = order.indexOf(STATE.category); setCategory(order[(Math.max(0, i) + d + 3) % 3]); },
+  cycleTag(d) { const order = ['', ...TAGS], i = order.indexOf(STATE.tag), n = order.length; STATE.tag = order[(i + d + n) % n]; saveUI(); $('#main').scrollTop = 0; render(); toast(STATE.tag ? `Tag: ${STATE.tag}` : 'Any tag'); },
+};
+
+// ---- ARRANGE: "My order". Drag a card by its grip; the others glide aside and a breathing slot shows where it lands.
+//      Keyboard and controller: Space / Enter / A picks the card up, arrows or D-pad move it, again to drop, Escape / B puts it back.
+const ARRANGE = {
+  s: null, held: null, moving: false,
+  ids() { return $$('#grid > .card[data-id]').map(c => c.dataset.id); },
+  cols() { return Math.max(1, getComputedStyle($('#grid')).gridTemplateColumns.split(' ').length); },
+  title(card) { const d = DATA.find(x => x.id === card.dataset.id); return d ? d.title : ''; },
+  say(msg) { const l = $('#live'); l.textContent = ''; requestAnimationFrame(() => { l.textContent = msg; }); },
+  /** move cards in the DOM, then let every card glide from where it was to where it now is (FLIP) */
+  flip(mutate, skip) {
+    const els = $$('#grid > .card').filter(c => c !== skip), from = new Map(els.map(c => [c, c.getBoundingClientRect()]));
+    mutate();
+    for (const c of els) { c.style.transition = 'none'; c.style.transform = ''; }
+    const moved = [];
+    for (const c of els) { if (!c.isConnected) continue; const a = from.get(c), b = c.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+      if (Math.abs(dx) > .5 || Math.abs(dy) > .5) { c.style.transform = `translate(${dx}px, ${dy}px)`; moved.push(c); } }
+    $('#grid').getBoundingClientRect();   // commit the starting positions
+    for (const c of moved) { c.style.transition = 'transform .2s cubic-bezier(.2, .7, .3, 1)'; c.style.transform = ''; }
+  },
+  /** keep a card in view inside #main, measured by layout (a gliding card's transform would mislead scrollIntoView) */
+  reveal(card) {
+    const m = $('#main'), mr = m.getBoundingClientRect(), y = $('#grid').getBoundingClientRect().top + card.offsetTop, hgt = card.offsetHeight;
+    if (y < mr.top + 8) m.scrollTop -= mr.top + 8 - y; else if (y + hgt > mr.bottom - 8) m.scrollTop += y + hgt - (mr.bottom - 8);
+  },
+  commit(before, card) {
+    const after = this.ids(); if (after.join() === before.join()) { this.say('Not moved.'); return; }
+    ORDER.place(after); LIST.lastKey = after.join(',');
+    this.say(`${this.title(card)}: now ${after.indexOf(card.dataset.id) + 1} of ${after.length}.`);
+  },
+
+  // pointer: the drag begins after a few pixels, so a tap on the grip only explains itself
+  press(e, card) {
+    if (e.button !== 0 || this.s || STATE.sort !== 'custom') return;
+    if (this.held) this.drop();
+    e.preventDefault();
+    const grip = e.currentTarget; grip.setPointerCapture(e.pointerId);
+    this.s = { card, grip, pid: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, started: false, over: null };
+    grip.onpointermove = ev => this.move(ev);
+    grip.onpointerup = ev => this.release(ev, false);
+    grip.onpointercancel = grip.onlostpointercapture = ev => this.release(ev, true);
+  },
+  begin() {
+    const s = this.s, c = s.card, r = c.getBoundingClientRect();
+    s.started = true; s.before = this.ids();
+    s.ph = h('div', { class: 'card ph', 'aria-hidden': 'true', style: `height:${r.height}px` });
+    c.style.transition = 'none'; c.style.transform = '';
+    c.before(s.ph);
+    Object.assign(c.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    c.classList.add('lifted'); document.body.classList.add('dragging');
+    this.say(`Moving ${this.title(c)}.`);
+    s.raf = requestAnimationFrame(() => this.tick());
+  },
+  move(e) {
+    const s = this.s; if (!s || e.pointerId !== s.pid) return;
+    s.x = e.clientX; s.y = e.clientY;
+    if (!s.started) { if (Math.hypot(s.x - s.x0, s.y - s.y0) < 5) return; this.begin(); }
+    s.card.style.transform = `translate(${s.x - s.x0}px, ${s.y - s.y0}px) scale(1.03)`;
+    this.hit();
+  },
+  /** entering another card moves the slot past it; staying on it does nothing (no flicker between cards of different heights) */
+  hit() {
+    const s = this.s, grid = $('#grid'), g = grid.getBoundingClientRect(); let over = null;
+    for (const c of $$('#grid > .card[data-id]')) {
+      if (c === s.card) continue;
+      const x = g.left + c.offsetLeft, y = g.top + c.offsetTop;
+      if (s.x >= x && s.x <= x + c.offsetWidth && s.y >= y && s.y <= y + c.offsetHeight) { over = c; break; }
+    }
+    if (over === s.over) return; s.over = over; if (!over) return;
+    const kids = [...grid.children], later = kids.indexOf(over) > kids.indexOf(s.ph);
+    this.flip(() => (later ? over.after(s.ph) : over.before(s.ph)), s.card);
+  },
+  /** scroll the list while the card is held near its top or bottom edge */
+  tick() {
+    const s = this.s; if (!s) return;
+    const m = $('#main'), r = m.getBoundingClientRect(), edge = Math.min(80, r.height / 5);
+    const v = s.y < r.top + edge ? s.y - (r.top + edge) : s.y > r.bottom - edge ? s.y - (r.bottom - edge) : 0;
+    if (v) { const was = m.scrollTop; m.scrollTop += Math.sign(v) * Math.min(22, 2 + Math.abs(v) / 3); if (m.scrollTop !== was) this.hit(); }
+    s.raf = requestAnimationFrame(() => this.tick());
+  },
+  release(e, cancel) {
+    const s = this.s; if (!s || e.pointerId !== s.pid) return;
+    this.s = null;
+    const g = s.grip; g.onpointermove = g.onpointerup = g.onpointercancel = g.onlostpointercapture = null;
+    if (g.hasPointerCapture(s.pid)) g.releasePointerCapture(s.pid);
+    if (!s.started) { if (!cancel) toast('Drag the grip to move this card. With keys: Space, then the arrows.'); return; }
+    cancelAnimationFrame(s.raf); document.body.classList.remove('dragging');
+    if (cancel) this.flip(() => s.card.before(s.ph), s.card);   // back to where it started
+    // snap: the card glides from under the finger into its slot
+    const c = s.card, from = c.getBoundingClientRect();
+    s.ph.replaceWith(c);
+    c.classList.remove('lifted');
+    Object.assign(c.style, { left: '', top: '', width: '', height: '', transition: 'none', transform: '' });
+    const to = c.getBoundingClientRect();
+    c.style.transform = `translate(${from.left + from.width / 2 - to.left - to.width / 2}px, ${from.top + from.height / 2 - to.top - to.height / 2}px) scale(1.03)`;
+    c.getBoundingClientRect();
+    c.style.transition = 'transform .22s cubic-bezier(.2, .7, .3, 1)'; c.style.transform = '';
+    if (cancel) this.say('Put back.'); else this.commit(s.before, c);
+  },
+
+  // keyboard and controller
+  toggleHold(card) {
+    if (this.held && this.held.card === card) return this.drop();
+    if (this.held) this.drop();
+    if (STATE.sort !== 'custom' || this.s) return;
+    this.held = { card, before: this.ids() }; card.classList.add('held'); $('.grip', card).setAttribute('aria-pressed', 'true');
+    this.say(`Picked up ${this.title(card)}. Arrows move it, Space drops it, Escape puts it back.`);
+  },
+  step(d) {
+    const hd = this.held; if (!hd) return;
+    const cards = $$('#grid > .card[data-id]'), i = cards.indexOf(hd.card), j = Math.max(0, Math.min(cards.length - 1, i + d)); if (j === i) return;
+    this.moving = true;
+    this.flip(() => (j > i ? cards[j].after(hd.card) : cards[j].before(hd.card)));
+    $('.grip', hd.card).focus({ preventScroll: true }); this.moving = false;
+    this.reveal(hd.card); this.say(`${j + 1} of ${cards.length}.`);
+  },
+  key(e, card) {
+    if (!this.held || this.held.card !== card) return;
+    const cols = this.cols(), d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols, Home: -1e6, End: 1e6 }[e.key];
+    if (d) { e.preventDefault(); e.stopPropagation(); this.step(d); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.putBack(); }
+  },
+  drop() {
+    const hd = this.held; if (!hd) return; this.held = null;
+    hd.card.classList.remove('held'); $('.grip', hd.card).setAttribute('aria-pressed', 'false');
+    this.commit(hd.before, hd.card);
+  },
+  putBack() {
+    const hd = this.held; if (!hd) return; this.held = null;
+    const grid = $('#grid'), byId = new Map($$('#grid > .card[data-id]').map(c => [c.dataset.id, c]));
+    this.moving = true;
+    this.flip(() => hd.before.forEach(id => { const c = byId.get(id); if (c) grid.append(c); }));
+    hd.card.classList.remove('held'); const g = $('.grip', hd.card); g.setAttribute('aria-pressed', 'false'); g.focus({ preventScroll: true }); this.moving = false;
+    this.reveal(hd.card); this.say('Put back.');
+  },
+  /** the list is about to be rebuilt: let go of everything without animating */
+  abort() {
+    const s = this.s;
+    if (s) { this.s = null; cancelAnimationFrame(s.raf); const g = s.grip; g.onpointermove = g.onpointerup = g.onpointercancel = g.onlostpointercapture = null;
+      if (s.ph) s.ph.remove(); s.card.classList.remove('lifted'); Object.assign(s.card.style, { left: '', top: '', width: '', height: '', transition: '', transform: '' }); document.body.classList.remove('dragging'); }
+    if (this.held) { this.held.card.classList.remove('held'); $('.grip', this.held.card).setAttribute('aria-pressed', 'false'); this.held = null; }
+    LIST.lastKey = null;
+  },
 };
 
 function setCategory(cat) { STATE.category = cat; saveUI(); render(); }
-function clearFilters() { STATE.search = ''; $('#q').value = ''; STATE.category = 'all'; STATE.favoritesOnly = false; saveUI(); render(); $('#q').focus(); }
+/** a tag filters on its own, next to Games / Tools and favourites; the same tag again clears it.
+    The list goes back to the top, and focus to the chip that names the tag (or, when cleared, stays where it was). */
+function setTag(t) {
+  STATE.tag = STATE.tag === t ? '' : t; saveUI(); $('#main').scrollTop = 0; render();
+  if (STATE.tag) $('#tag-on').focus({ preventScroll: true });
+}
+function clearFilters() { STATE.search = ''; $('#q').value = ''; STATE.category = 'all'; STATE.tag = ''; STATE.favoritesOnly = false; saveUI(); render(); $('#q').focus(); }
 
 let noticeKey = null;
 function renderNotices() {
@@ -1182,19 +1434,29 @@ function renderNotices() {
 }
 
 function render() {
+  if (ARRANGE.s || ARRANGE.held) ARRANGE.abort();
   const admin = PARENTAL.admin();
   if (admin !== LIST.adminMode) { LIST.cache.clear(); LIST.adminMode = admin; LIST.lastKey = null; }
-  const items = LIST.visible(), key = items.map(i => i.id).join(',');
+  const q = STATE.search.trim().toLowerCase(), base = LIST.base(), items = LIST.visible(base, q), key = items.map(i => i.id).join(',');
   if (key !== LIST.lastKey) { $('#grid').replaceChildren(...items.map(i => LIST.card(i))); LIST.lastKey = key; }
+  const arrange = STATE.sort === 'custom';
+  $('#grid').classList.toggle('arrange', arrange);
+  const hint = $('#arrange-hint'); hint.hidden = !arrange || !items.length;
+  if (arrange && !hint.firstChild) hint.innerHTML = btnHTML(ICON.grip, 'Drag a card by its grip to arrange');
 
-  const filtered = !!STATE.search.trim() || STATE.category !== 'all' || STATE.favoritesOnly;
+  const on = $('#tag-on'); on.hidden = !STATE.tag;
+  if (STATE.tag && on.dataset.tag !== STATE.tag) { on.dataset.tag = STATE.tag; on.innerHTML = `<span class="lbl"></span>${ICON.x}`; on.firstChild.textContent = STATE.tag;
+    on.setAttribute('aria-label', `Tag: ${STATE.tag}. Press to show every tag again.`); on.title = 'Show every tag again'; }
+  $$('#grid .tag').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tag === STATE.tag)));
+
+  const filtered = !!STATE.search.trim() || STATE.category !== 'all' || !!STATE.tag || STATE.favoritesOnly;
   $('#count').textContent = filtered ? `Showing ${items.length} of ${LIST.total}` : `${LIST.total} games and tools`;
   $('#reset').hidden = !filtered;
   $('#q-clear').hidden = !STATE.search;
   $$('.chips [data-cat]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.cat === STATE.category)));
   const fo = $('#fav-only'); fo.setAttribute('aria-pressed', String(STATE.favoritesOnly)); fo.innerHTML = btnHTML(STATE.favoritesOnly ? ICON.heartOn : ICON.heart, 'Favourites');
-  $('#tag-sel').value = TAGS.includes(STATE.category) ? STATE.category : '';
-  $('#sort-sel').value = STATE.sort;
+  const ss = $('#sort-sel'); ss.value = STATE.sort;
+  const sp = $('#sortpick'); sp.classList.toggle('on', STATE.sort !== 'unsorted'); sp.title = `Order: ${ss.selectedOptions[0] ? ss.selectedOptions[0].text : ''}`;
 
   const empty = $('#empty'); empty.hidden = items.length > 0; $('#grid').hidden = !items.length;
   if (!items.length) {
@@ -1227,6 +1489,11 @@ function openAbout(which) {
     const v = $('#ver').dataset.version;
     b.append(h('div', { class: 'sec' }, h('p', { text: `${v ? 'Version ' + v + ' · ' : ''}© ${new Date().getFullYear()} Timeless Prototype` }),
       h('a', { class: 'btn', href: 'https://github.com/TimelessP/idlegames', rel: 'noopener', target: '_blank', html: btnHTML(ICON.ext, 'Source on GitHub') })));
+    // a way to say thanks, as in Space Trader 2. The button is a local copy (precached), so it shows offline too
+    b.append(h('div', { class: 'sec', id: 'about-thanks' }, h('h3', { text: 'Say thanks' }),
+      h('p', { text: 'Everything here is free, with no ads and no tracking. If you enjoy it, a coffee keeps it going.' }),
+      h('a', { class: 'bmac', href: 'https://buymeacoffee.com/timelessp', target: '_blank', rel: 'noopener noreferrer', title: 'Buy us a coffee' },
+        h('img', { src: 'assets/images/buymeacoffee-button.png', alt: 'Buy Me a Coffee', width: '171', height: '48' }))));
     if (which) requestAnimationFrame(() => { const s = $(`#about-${which}`, b); if (s) s.scrollIntoView({ block: 'start' }); });
   });
 }
@@ -1238,9 +1505,20 @@ function openSettings() {
     for (const [t, ic, label] of [['system', ICON.auto, 'Automatic'], ['light', ICON.sun, 'Light'], ['dark', ICON.moon, 'Dark']])
       seg.append(h('button', { class: 'btn', type: 'button', 'data-t': t, html: btnHTML(ic, label), onclick: () => { THEME.set(t); paint(); } }));
     paint();
+    // My order: a reset that asks twice (an arrangement takes a while to make)
+    const why = h('p'), reset = h('button', { class: 'btn', type: 'button', style: 'align-self:flex-start' });
+    let armed = 0;
+    const paintReset = () => { const has = ORDER.saved(); reset.disabled = !has; reset.classList.remove('danger'); reset.textContent = 'Reset my order';
+      why.textContent = has ? 'Puts “My order” back to the curated order.' : 'Nothing to reset yet. Choose “My order” in the list, then drag cards by their grip.'; };
+    reset.addEventListener('click', () => {
+      if (!armed) { armed = setTimeout(() => { armed = 0; paintReset(); }, 4000); reset.textContent = 'Press again to reset'; reset.classList.add('danger'); return; }
+      clearTimeout(armed); armed = 0; ORDER.reset(); LIST.lastKey = null; render(); paintReset(); toast('My order is back to the curated order.');
+    });
+    paintReset();
     const st = PARENTAL.admin() ? ['admin', ICON.unlock, 'Admin mode is open'] : PARENTAL.enabled() ? ['on', ICON.lock, 'On and locked'] : ['', ICON.lock, 'Off'];
     b.append(
       h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), seg),
+      h('div', { class: 'sec' }, h('h3', { text: 'My order' }), why, reset),
       h('div', { class: 'sec' }, h('h3', { text: 'Parental controls' }),
         h('div', { class: 'bar' }, h('span', { class: 'status ' + st[0], html: st[1] + `<span>${st[2]}</span>` }), h('span', { class: 'grow' }),
           h('button', { class: 'btn', type: 'button', text: PARENTAL.enabled() ? 'Manage' : 'Set up', onclick: openParental }))),
@@ -1380,8 +1658,10 @@ function boot() {
   try { if (window.parental && window.parental.pruneAllowed) window.parental.pruneAllowed(DATA.map(d => d.href)); } catch (e) { /* ignore */ }
   $('#year').textContent = new Date().getFullYear();
   $('#search-icon').outerHTML = ICON.search;
-  $('#q-clear').innerHTML = ICON.x; $('#settings-btn').innerHTML = ICON.settings;
-  $('#tag-sel').append(...TAGS.map(t => h('option', { value: t, text: t })));
+  $('#q-clear').innerHTML = ICON.x; $('#settings-btn').innerHTML = ICON.settings; $('#sort-face').innerHTML = ICON.sort;
+  for (const b of $$('.chips [data-cat]')) { const [ic, l] = { all: [ICON.all, 'All'], game: [ICON.games, 'Games'], tool: [ICON.tools, 'Tools'] }[b.dataset.cat];
+    b.innerHTML = btnHTML(ic, l); b.setAttribute('aria-label', l); b.title = l; }
+  $('#tag-on').addEventListener('click', () => { STATE.tag = ''; saveUI(); render(); const first = $('#grid .go'); if (first) first.focus({ preventScroll: true }); });   // the chip hides: focus goes to the list
 
   const q = $('#q');
   q.addEventListener('input', () => { STATE.search = q.value; $('#main').scrollTop = 0; render(); });
@@ -1389,7 +1669,6 @@ function boot() {
   $('#q-clear').addEventListener('click', () => { q.value = ''; STATE.search = ''; render(); q.focus(); });
   $$('.chips [data-cat]').forEach(b => b.addEventListener('click', () => setCategory(b.dataset.cat)));
   $('#fav-only').addEventListener('click', () => { STATE.favoritesOnly = !STATE.favoritesOnly; saveUI(); render(); });
-  $('#tag-sel').addEventListener('change', e => setCategory(e.target.value || 'all'));
   $('#sort-sel').addEventListener('change', e => { STATE.sort = e.target.value; saveUI(); render(); });
   $('#reset').addEventListener('click', clearFilters);
   $('#settings-btn').addEventListener('click', openSettings);
@@ -1414,6 +1693,7 @@ function boot() {
   });
   addEventListener('storage', e => {
     if (e.key === LS.fav) { loadState(); LIST.cache.forEach((c, id) => LIST.paintFav(c, id)); }
+    if (e.key === LS.order || e.key === null) { ORDER.forget(); LIST.lastKey = null; }
     render();
   });
   // play times change with the clock: refresh the notice each minute
