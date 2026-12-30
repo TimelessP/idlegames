@@ -35,8 +35,8 @@ Turn-based artillery duel featuring rolling grenades, homing missiles, destructi
 - **Tags:** Artillery, Physics, Multiplayer
 
 ### 🧩 [Fit the Shapes](https://timelessp.github.io/idlegames/fit-the-shapes.html)
-Tetris-inspired puzzle game with special diamond and lava pieces. Place shapes strategically to clear rows.
-- **Tags:** Puzzle, Strategy
+An endless block puzzle carved in sandstone. Lava, rubies, diamonds, storm crystals and other elements react when they meet, and every seed deals its own game to share.
+- **Tags:** Puzzle, Relaxing, 3D
 
 ### 🧩 [Jigsaw Puzzle](https://timelessp.github.io/idlegames/jigsaw.html)
 Import an image and solve a satisfying jigsaw with interlocking pieces. Drag, snap, pan, and pinch-zoom.
