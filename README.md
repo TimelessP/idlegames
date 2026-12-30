@@ -35,7 +35,7 @@ Turn-based artillery duel featuring rolling grenades, homing missiles, destructi
 - **Tags:** Artillery, Physics, Multiplayer
 
 ### 🧩 [Fit the Shapes](https://timelessp.github.io/idlegames/fit-the-shapes.html)
-An endless block puzzle carved in sandstone. Lava, rubies, diamonds, storm crystals and other elements react when they meet, and every seed deals its own game to share.
+An endless block puzzle carved in sandstone. Lava, rubies, storm crystals, sunstones, bells, phoenix eggs and many other elements react when they meet, and every seed brings them in its own order.
 - **Tags:** Puzzle, Relaxing, 3D
 
 ### 🧩 [Jigsaw Puzzle](https://timelessp.github.io/idlegames/jigsaw.html)
