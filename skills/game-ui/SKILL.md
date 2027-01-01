@@ -12,6 +12,7 @@ The rules of `../web-ui-craft/SKILL.md` all hold here (act on release, sheets ba
 | Read | When |
 |---|---|
 | `references/menus.md` | any menu, pause screen, settings page, objective list, radial wheel, confirm step or notice |
+| `../web-ui-craft/references/gamepad.md` | gamepad support, its button meanings, or typing with a controller |
 | `references/hardware-3d.md` | physical-looking buttons, switches, dials, plates, frames or tool slots in three.js |
 | `../single-file-game/assets/starter.html` §1, §6, §9, §11 | before writing any of it: tested code for all of the above |
 

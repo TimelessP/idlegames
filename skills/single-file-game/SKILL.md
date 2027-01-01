@@ -34,6 +34,7 @@ The starter is small on purpose. When a game needs more, read the newest page th
 | Light, dark and system, custom colours, the theme set before first paint | `chess.html` | the head script, §8 |
 | A layout chosen by measuring, square and foldable screens, sheets with a docked action | `chess.html` | §1, §16, §17 |
 | Every controller (mouse, trackpad, touch, pinch and twist, keyboard, gamepad) | `chess.html`, `space-scroller.html` | chess §18; scroller §26 |
+| Gamepad in lists and sheets, on-screen keyboard (rules: `../web-ui-craft/references/gamepad.md`) | `index.html` | §5 |
 | An engine or simulation in a Web Worker, built from the page's own code | `chess.html` | §5, §6 |
 | A large 3D world that is always dark | `cavelife.html` | |
 

@@ -101,36 +101,9 @@ addEventListener('keydown', e => { if (e.key === '/' && !LAYERS.stack.length && 
 
 Continuous manipulation is the exception to act-on-release, for example holding an arrow key to pan a zoomed photo. Act on keydown with repeat for those, and keep discrete actions (zoom step, next photo) on keyup.
 
-## Gamepad: poll, act on release, same depth
+## Gamepad
 
-```js
-const GAMEPAD = {
-  prev: [], depth: [], raf: 0,
-  init() { addEventListener('gamepadconnected', () => { if (!this.raf) this.loop(); toast('Controller connected: D-pad to move, A to choose, B to go back.'); }); },
-  focusables() { const root = LAYERS.top() ? LAYERS.top().el : document.querySelector('#app');
-    return [...root.querySelectorAll('button:not([disabled]), input, textarea, a[href], [tabindex="0"]')].filter(e => e.offsetParent !== null); },
-  move(d) { const f = this.focusables(); if (!f.length) return; const i = f.indexOf(document.activeElement);
-    const n = f[Math.max(0, Math.min(f.length - 1, i < 0 ? 0 : i + d))]; n.focus(); n.scrollIntoView({ block: 'nearest' }); },
-  fire(b) {
-    if (VIEWER.pad && VIEWER.pad(b)) return;                     // let a focused special surface claim buttons first
-    if (b === 12 || b === 14) this.move(-1); else if (b === 13 || b === 15) this.move(1);   // D-pad
-    else if (b === 0) { const a = document.activeElement; if (a && a !== document.body) a.click(); } // A
-    else if (b === 1) { if (LAYERS.stack.length) LAYERS.back(); }                            // B
-    else if ((b === 4 || b === 5) && !LAYERS.stack.length) { /* LB/RB: previous/next view */ }
-  },
-  loop() {
-    this.raf = requestAnimationFrame(() => this.loop());
-    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []; if (!pads.length) return;
-    const gp = pads[0], now = gp.buttons.map(x => x.pressed), ay = gp.axes[1] || 0;
-    now[12] = now[12] || ay < -.6; now[13] = now[13] || ay > .6;          // left stick as D-pad
-    now.forEach((on, i) => {
-      if (on && !this.prev[i]) this.depth[i] = LAYERS.stack.length;      // remember where the press began
-      if (!on && this.prev[i] && this.depth[i] === LAYERS.stack.length) this.fire(i);  // act on release, same layer only
-    });
-    this.prev = now;
-  },
-};
-```
+Poll it, act on release, and only in the layer where the press began: the same rule as above. Focus movement, repeat, device changes, button meanings and the on-screen keyboard have their own file: `gamepad.md`.
 
 ## Long press without a stray click (touch lists)
 

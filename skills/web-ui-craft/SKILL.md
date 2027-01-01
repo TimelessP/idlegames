@@ -1,6 +1,6 @@
 ---
 name: web-ui-craft
-description: Hard-won UI techniques for building or reworking browser apps, especially single-file HTML/JS apps, PWAs, dashboards, media players, map apps and browser games. Covers screen-real-estate-first layouts (including square foldable screens), sheets/modals driven by browser history (Back closes the top one), press-on-release input with press quarantine across mouse, touch, keyboard and gamepad, older-eyes accessibility, light/dark theming (including third-party widgets like Leaflet), big pooled lists, photo carousels and a full-screen pan/zoom canvas viewer, eased cameras, multi-user sync with ETag merge and live shared text, and Playwright testing with mocked, slow and hung backends. Use this skill whenever you write or rework any web UI, HTML app, game UI, PWA, kiosk or dashboard, add a modal, sheet, list, filter bar, map or photo viewer, add multi-user or offline sync, or test a web app, even if the user does not mention UI technique, accessibility or input handling by name.
+description: Hard-won UI techniques for building or reworking browser apps, especially single-file HTML/JS apps, PWAs, dashboards, media players, map apps and browser games. Covers screen-real-estate-first layouts (including square foldable screens), sheets/modals driven by browser history (Back closes the top one), press-on-release input with press quarantine across mouse, touch, keyboard and gamepad, an on-screen keyboard, older-eyes accessibility, light/dark theming (including third-party widgets like Leaflet), big pooled lists, photo carousels and a full-screen pan/zoom canvas viewer, eased cameras, multi-user sync with ETag merge and live shared text, and Playwright testing with mocked, slow and hung backends. Use this skill whenever you write or rework any web UI, HTML app, game UI, PWA, kiosk or dashboard, add a modal, sheet, list, filter bar, map or photo viewer, add multi-user or offline sync, or test a web app, even if the user does not mention UI technique, accessibility or input handling by name.
 ---
 
 # Web UI craft
@@ -16,7 +16,8 @@ part of the work:
 
 | Topic | File | Read when |
 |---|---|---|
-| Layers, sheets, history Back, press quarantine, act-on-release keys, gamepad, long press | `references/layers-input.md` | any modal, sheet, menu, dialog or non-trivial input |
+| Layers, sheets, history Back, press quarantine, act-on-release keys, long press | `references/layers-input.md` | any modal, sheet, menu, dialog or non-trivial input |
+| Gamepad: button meanings, focus by place, repeat, changing device midway, on-screen keyboard | `references/gamepad.md` | adding or fixing gamepad support, or any text box a controller must reach |
 | Layout for real estate, viewport height, square and foldable screens, sheets that fit, docks that fit, filter bars, theming tokens, re-theming widgets, status colours, toasts | `references/layout-theming.md` | building or reworking a screen |
 | Pooled virtual list, render caps, focus/scroll preservation, lazy thumbnails, carousels | `references/lists.md` | lists over ~150 items, galleries, re-rendering lists |
 | Multi-user sync: ETag merge loop, versioned dirty marks, three-way text merge, caret-safe live text, polling, timeouts, compatibility | `references/sync.md` | anything saved to a shared server record |
@@ -38,7 +39,7 @@ Apply all of these by default. They are cheap when designed in and expensive to 
 5. **Readable for older eyes, fat-finger friendly, every input device.**
    - Size: base font about 17px, targets at least 48px, generous line height, tabular numbers for times and counts. Never set `user-scalable=no` or `maximum-scale`: pinch-zoom is how many people read small things.
    - Feedback: focus rings visible with `:focus-visible`, WCAG AA contrast in both themes, `prefers-reduced-motion` respected.
-   - Input: everything reachable by mouse, touch, keyboard and gamepad. Colour is never the only signal: pair it with a label, an icon, a size or a ring.
+   - Input: everything reachable by mouse, trackpad, touch, keyboard and gamepad, and the user may change device midway (`references/gamepad.md`). Colour is never the only signal: pair it with a label, an icon, a size or a ring.
 
 6. **No emoji in the UI.** Use inline SVG icons from one `ICON` map, using `currentColor` so they theme. Emoji render differently per platform, can't be themed, and look like clip art next to real UI. Data may keep its old `emoji` fields for compatibility; just don't render them. Where an item has no picture, draw a monogram tile (initials on a hue hashed from its id).
 
