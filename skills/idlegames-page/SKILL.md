@@ -7,7 +7,7 @@ description: What every HTML page in the Idle Games repo (idlegames, the IdleGam
 
 Idle Games is one installable app made of many separate HTML files. Each file is a whole game, but it shares an app identity, a service worker, parental controls and one browser storage area with its neighbours. A page can play perfectly and still miss all of that, because nothing fails visibly. `chess.html` is the reference page: light and dark, every input, three.js loaded offline, and a clean checker. `cavelife.html` is the example of a page that is always dark. Older pages, `fossil2.html` among them, still work but are no longer the pattern to copy.
 
-A page is finished when it has all five: **head block, parental script, launcher entry, thumbnail, clean checker**.
+A page is finished when it has all five: **head block (with `gamepad.js` if it plays with a controller), parental script, launcher entry, thumbnail, clean checker**.
 
 ## 1. The head block
 
@@ -64,6 +64,38 @@ This line is what keeps play times on the page. While controls are on and locked
 
 `parental.js` and `pwa.js` are classic scripts, so their top-level names (`readState`, `writeState`, `refreshing`, `SW_PATH` and others) share one scope with any other classic script. If the game declares the same name, one of the two scripts stops with a SyntaxError. Write the game as `<script type="module">` and this can't happen. The checker looks for it in the others.
 
+## 2b. Controllers
+
+A page that reads a gamepad loads `gamepad.js` as the **first script in the head**, without `defer`:
+
+```html
+<script src="gamepad.js"></script>
+```
+
+For a menu-like page, let it do the driving too: `IdlePads.pad()` is the controller in use, `IdlePads.read(gp, depth)` gives buttons let go in the layer where they were pressed and held directions that repeat, `IdlePads.move(root, dir)` moves the focus by place, and `IdlePads.scroll(root, px)` is for the right stick. `timers.html` has the smallest example (`GAMEPAD`). Typing needs nothing: A on a text box opens the shared on-screen keyboard.
+
+It stands in front of `navigator.getGamepads()`, so the page's own code gets buttons 0 to 3 as A, B, X, Y *by name*, set up once per controller and shared by every page. People arrive by deep link, so the offer to set up an unknown controller has to work on each page and not only in the launcher: this one line does that. While its sheet is open the page sees a controller at rest and its animation frames wait, as in a hidden tab.
+
+- **Give the menu or settings a row** "Controllers" that calls `IdlePads.open()`. Both sticks pressed in for a second opens it anywhere, but not every controller has sticks.
+- **Name buttons with it:** `IdlePads.say('{A} takes it, {B} lets go')`.
+- **A round in real time** may put the offer off: `IdlePads.canOffer = () => !GAME.running`.
+- **Timers and sound do not wait for it.** If the game runs on `setInterval`, or music should stop, listen to `idlepads` on `window` (`detail.type` is `open`, `close` or `change`).
+- **A page that reads no controller must not load it,** or it offers a setup for nothing. Add real support first: `../web-ui-craft/references/gamepad.md`.
+
+`node skills/idlegames-page/scripts/check-page.mjs --pads` shows how far every page is.
+
+## 2c. The way back
+
+Every page leads to `index.html`, in the main menu and, where there is a title screen or a top bar, there too. Many people arrive by deep link and otherwise never learn that there are other games, and an installed app has no address bar to leave by.
+
+- Call it **All Idle Games** in a game's menu. Tools use the back button at the left of the top bar (`<a id="games" href="index.html" aria-label="Back to Games">`).
+- **No underline on a button.** A link that looks like a button gets `text-decoration: none` (`a.btn { text-decoration: none }`), or the browser underlines its text while its neighbours have none. Links that look like text keep theirs.
+- Use a real link, or `location.href = 'index.html'` from a menu row. It is relative: `/` is another site's root.
+- It asks nothing. Save on `pagehide`, so that leaving is always safe. Only a game that can't save says what will be lost.
+- It is reachable with every device the page supports, a controller included.
+
+`node skills/idlegames-page/scripts/check-page.mjs --back` lists the pages that still lack one.
+
 ## 3. The launcher entry
 
 One object in `DATA` (§3 of `index.html`), under the heading where it fits. The order there is curated, calm things first, not alphabetical.
@@ -74,6 +106,7 @@ One object in `DATA` (§3 of `index.html`), under the heading where it fits. The
   thumbnail: 'chess.webp',
   desc: 'One or two short sentences: what you do there.',
   tags: ['Strategy', 'Classic', '3D'],
+  keyboard: true, mouse: true, trackpad: true, touch: true, gamepad: true,
   date_added: '2026-12-22', date_updated: '2026-12-22',
   is_new: true
 },
@@ -81,6 +114,7 @@ One object in `DATA` (§3 of `index.html`), under the heading where it fits. The
 
 - `id` is for ever: favourites are stored by it. `href` is nearly so: parental choices are stored by it, so a renamed file comes back unhidden.
 - `type` is `game` or `tool`. Reuse existing tags; each one becomes a filter.
+- `keyboard`, `mouse`, `trackpad`, `touch`, `gamepad` are each `true` or `false`, and the card shows a glyph for each `true`, which filters the list by that device when pressed (so a wrong `true` also puts the page in a wrong list). A device counts when it can play the whole thing, alone or as the usual pair (keyboard with mouse or trackpad). Working the menus only, or a shortcut or two, doesn't count. `false` also covers "not confirmed", so it never claims too much. A page that reads a controller but still needs work on it (or has text boxes the D-pad can't reach) stays `gamepad: false` until that is done. Change them in the same edit that adds or removes support; `check-page.mjs --inputs` lists what each device is missing from.
 - Dates are `YYYY-MM-DD`, because they are sorted as text. Change `date_updated` when players would notice the update.
 - Optional: `is_beta`, `available_from` / `available_to`, or `available_seasonal: { start_month, start_day, end_month, end_day }` (may wrap the year). The page itself stays reachable out of season.
 - The entry is also what puts the game in the parental list. Nothing else needs registering.

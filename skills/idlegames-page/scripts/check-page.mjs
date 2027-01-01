@@ -2,18 +2,28 @@
 // Is this page wired into the Idle Games app? Static, no dependencies, no browser.
 //   node check-page.mjs game.html [more.html ...]     every finding, with line numbers
 //   node check-page.mjs --all                         one line per page in the repo root
+//   node check-page.mjs --pads                        how far each page is with controllers
+//   node check-page.mjs --inputs                      which launcher entries lack which input device
+//   node check-page.mjs --back                        which pages have no way back to the launcher
 // ERROR = not wired in (exit code 1). CHECK = read the line and decide.
 import fs from 'node:fs';
 import path from 'node:path';
 
-const args = process.argv.slice(2), all = args.includes('--all'), named = args.filter(a => !a.startsWith('--'));
-if (!all && !named.length) { console.error('usage: node check-page.mjs game.html [more.html ...] | --all'); process.exit(2); }
+const args = process.argv.slice(2), all = args.includes('--all'), pads = args.includes('--pads'), inputs = args.includes('--inputs'), back = args.includes('--back'), named = args.filter(a => !a.startsWith('--'));
+if (!all && !pads && !inputs && !back && !named.length) { console.error('usage: node check-page.mjs game.html [more.html ...] | --all | --pads | --inputs | --back'); process.exit(2); }
 
 /** the repo root: the nearest folder upwards that holds the app's shared files */
 function rootOf(dir) { for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (['manifest.webmanifest', 'parental.js', 'index.html'].every(f => fs.existsSync(path.join(d, f)))) return d; if (d === path.dirname(d)) return null; } }
 const root = rootOf(named.length ? path.dirname(named[0]) : '.');
 if (!root) { console.error('No Idle Games repo here: manifest.webmanifest, parental.js and index.html were not found together.'); process.exit(2); }
 const read = f => fs.readFileSync(path.join(root, f), 'utf8'), has = f => fs.existsSync(path.join(root, f));
+
+/** reading a controller: the browser's own call, or gamepad.js's */
+const READS = /\bgetGamepads\b|\bIdlePads\.(?:pad|read)\b/;
+/** the five input attributes of a launcher entry */
+const INPUTS = ['keyboard', 'mouse', 'trackpad', 'touch', 'gamepad'];
+/** a link or a jump to the launcher, in any of the forms the pages use */
+const wayBack = s => /(?:href\s*[=:]\s*|location(?:\.href)?\s*=\s*|location\.(?:assign|replace)\(\s*)["'`](?:\.\/)?(?:index\.html)?["'`]/.test(s.replace(/href\s*[=:]\s*(""|'')/g, ''));
 
 // --- what the repo says ---------------------------------------------------------------
 /** the launcher's DATA array, read as the literal it is */
@@ -22,7 +32,7 @@ const DATA = (() => { const s = read('index.html'), m = /const DATA = (\[[\s\S]*
 const build = has('scripts/build-sw.mjs') ? read('scripts/build-sw.mjs') : '', made = new Set([...build.matchAll(/cssFileName: '([^']+)'/g)].map(m => `assets/fonts/${m[1]}`));
 const generated = f => made.has(f) || f.startsWith('assets/vendor/');
 /** top-level names of the shared classic scripts: they share one scope with the page's own classic scripts */
-const SHARED = new Map(['parental.js', 'assets/js/pwa.js'].flatMap(f => [...read(f).matchAll(/^(?:async )?(?:const|let|var|function)\s+([\w$]+)/gm)].map(m => [m[1], f])));
+const SHARED = new Map(['parental.js', 'gamepad.js', 'assets/js/pwa.js'].flatMap(f => [...read(f).matchAll(/^(?:async )?(?:const|let|var|function)\s+([\w$]+)/gm)].map(m => [m[1], f])));
 
 // --- one page -------------------------------------------------------------------------
 function check(file) {
@@ -54,6 +64,16 @@ function check(file) {
     const later = scripts.filter(x => x.p > par[0].p); if (later.some(x => !par.includes(x))) say('CHECK', par[0].p, 'parental.js is not the last script');
     else if (!later.length && !/^\s*<\/script>\s*<\/body>/i.test(bodyless.slice(par[0].p + par[0].len))) say('CHECK', par[0].p, 'parental.js is not the last thing before </body>'); }
 
+  // 2b. controllers: gamepad.js stands between the browser and the page, so it comes before every other script
+  const pad = scripts.filter(x => /(^|\/)gamepad\.js$/.test(x.a.src || '')), reads = READS.exec(s);
+  if (reads && !pad.length) say('ERROR', reads.index, 'reads controllers without <script src="gamepad.js"></script> in the head: swapped buttons stay swapped, and there is no setup');
+  if (pad.length) { if (pad.length > 1) say('ERROR', pad[1].p, 'gamepad.js is loaded twice'); if (scripts[0] !== pad[0] || (end >= 0 && pad[0].p > end)) say('ERROR', pad[0].p, 'gamepad.js is not the first script in the head');
+    if ('defer' in pad[0].a || 'async' in pad[0].a || pad[0].a.type === 'module') say('ERROR', pad[0].p, 'gamepad.js must load at once: no defer, async or module');
+    if (!reads) say('CHECK', pad[0].p, 'gamepad.js is here, but the page never reads a controller: it would offer a setup for nothing'); }
+
+  // 2c. nobody is trapped, and a deep link leads on to the other games
+  if (!wayBack(s)) say('CHECK', 0, 'no way back to index.html: give the menu or the top bar an "All Idle Games" link');
+
   // 3. names that clash with the shared classic scripts
   for (const m of s.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) { if (/\bsrc\s*=/.test(m[1]) || /type\s*=/.test(m[1]) && !/javascript/.test(m[1])) continue;
     for (const n of m[2].matchAll(/^(?:async )?(const|let|var|function|class)\s+([\w$]+)/gm)) if (SHARED.has(n[2])) say('CHECK', m.index + m[0].indexOf('>') + 1 + n.index, `"${n[2]}" is also a top-level name in ${SHARED.get(n[2])}: if this is the top level too, one of the scripts will not run`); }
@@ -76,11 +96,28 @@ function check(file) {
       if (DATA.filter(x => x.id === e.id).length > 1) say('ERROR', 0, `launcher entry: id "${e.id}" is used twice`);
       if (!['game', 'tool'].includes(e.type)) say('ERROR', 0, `launcher entry: type "${e.type}" is neither game nor tool`);
       if (!Array.isArray(e.tags) || !e.tags.length) say('ERROR', 0, 'launcher entry: no tags');
+      for (const k of INPUTS) if (typeof e[k] !== 'boolean') say('ERROR', 0, `launcher entry: ${k} is not true or false, so the card cannot show it`);
+      if (e.gamepad === true && !reads) say('ERROR', 0, 'launcher entry: gamepad is true, but the page never reads a controller');
       for (const k of ['date_added', 'date_updated']) if (e[k] && !/^\d{4}-\d\d-\d\d$/.test(e[k])) say('ERROR', 0, `launcher entry: ${k} "${e[k]}" is not YYYY-MM-DD, so it sorts wrongly`);
       if (e.date_added > e.date_updated) say('CHECK', 0, 'launcher entry: updated before it was added');
       if (!e.thumbnail) say('CHECK', 0, 'launcher entry: no thumbnail, so the card shows two letters');
       else { const b = e.thumbnail.replace(/\.webp$/, ''), src_ = fs.readdirSync(path.join(root, 'assets/thumbnails')).filter(f => path.parse(f).name === b && path.extname(f)); if (!e.thumbnail.endsWith('.webp')) say('ERROR', 0, `launcher entry: thumbnail "${e.thumbnail}" must name the .webp the build makes`); else if (!src_.length) say('ERROR', 0, `launcher entry: no picture assets/thumbnails/${b}.svg (or png, jpg) to make ${e.thumbnail} from`); else if (src_.length > 1) say('CHECK', 0, `two pictures make ${b}.webp: ${src_.join(', ')}`); } } }
   return { name, out };
+}
+
+// --- controllers ----------------------------------------------------------------------
+if (pads) {
+  const rows = fs.readdirSync(root).filter(f => f.endsWith('.html')).map(f => { const s = read(f); return { f, reads: READS.test(s), wired: /src="gamepad\.js"/.test(s), row: /\bIdlePads\.open\b/.test(s), names: /\bIdlePads\.(say|n|where|badge|name)\b/.test(s), back: f === 'index.html' || wayBack(s) }; });
+  const on = rows.filter(r => r.reads), off = rows.filter(r => !r.reads), y = (b, t) => (b ? t : '-').padEnd(9);
+  console.log('page'.padEnd(26) + y(1, 'setup') + y(1, 'menu row') + y(1, 'names') + y(1, 'back') + y(1, 'on card')); for (const r of on) console.log(r.f.padEnd(26) + y(r.wired, 'yes') + y(r.row, 'yes') + y(r.names, 'yes') + y(r.back, 'yes') + y((DATA || []).some(e => e.href === r.f && e.gamepad), 'yes'));
+  console.log(`\n${on.length} pages read a controller, ${on.filter(r => r.wired).length} with setup.\n${off.length} do not yet: ${off.map(r => r.f.replace('.html', '')).join(', ')}`); process.exit(0);
+}
+
+if (inputs) {
+  for (const k of INPUTS) { const no = DATA.filter(e => e[k] !== true); console.log(`\n${k}: ${DATA.length - no.length} of ${DATA.length}. Without (or not confirmed): ${no.map(e => e.href.replace('.html', '')).join(', ') || 'none'}`); } process.exit(0);
+}
+if (back) {
+  const f = fs.readdirSync(root).filter(f => f.endsWith('.html') && f !== 'index.html'), no = f.filter(x => !wayBack(read(x))); console.log(`${f.length - no.length} of ${f.length} pages lead back to the launcher. ${no.length} do not: ${no.map(x => x.replace('.html', '')).join(', ')}`); process.exit(0);
 }
 
 // --- report ---------------------------------------------------------------------------

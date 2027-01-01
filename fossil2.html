@@ -95,6 +95,7 @@
 <link rel="stylesheet" href="assets/fonts/archivo.css">
 <link rel="stylesheet" href="assets/fonts/fraunces.css">
 <link rel="stylesheet" href="assets/fonts/caveat.css">
+<script src="gamepad.js"></script>
 <script src="assets/js/pwa.js" defer></script>
 <script>
   /* apply the saved theme before first paint, so night never flashes white */
@@ -1210,7 +1211,7 @@ const LAYERS = {
     const r0 = a.getBoundingClientRect(), cx = r0.left + r0.width / 2, cy = r0.top + r0.height / 2; let best = null, bs = 1e9;
     for (const b of all) { if (b === a) continue; const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, dx = x - cx, dy = y - cy;
       const ok = dir === 'up' ? dy < -4 : dir === 'down' ? dy > 4 : dir === 'left' ? dx < -4 : dx > 4; if (!ok) continue;
-      const main = dir === 'up' || dir === 'down' ? Math.abs(dy) : Math.abs(dx), off = dir === 'up' || dir === 'down' ? Math.abs(dx) : Math.abs(dy), s = main + off * 2.5; if (s < bs) { bs = s; best = b; } }
+      const main = dir === 'up' || dir === 'down' ? Math.abs(dy) : Math.abs(dx), off = dir === 'up' || dir === 'down' ? Math.max(0, r.left - r0.right, r0.left - r.right) + Math.abs(r.left - r0.left) * .02 : Math.abs(dy), s = main + off * 2.5; if (s < bs) { bs = s; best = b; } }
     if (best) { best.focus(); best.scrollIntoView({ block: 'nearest' }); AUDIO.sfx('tick'); }
   },
   /* LB/RB: the next tab in the top sheet, if it has tabs */
@@ -1271,32 +1272,30 @@ const KEYS = {
   },
 };
 
-/* gamepad: buttons act on release in the layer where they were pressed; sticks are read by the dig every frame */
+/* gamepad, on top of gamepad.js (§7 there): buttons act on release in the layer where they were pressed; the sticks, A and the triggers are read
+   by the dig every frame (PAD.state). In a sheet the D-pad and left stick move the focus and the right stick scrolls */
 const PAD = {
-  prev: [], depth: [], raf: 0, rep: { dir: null, at: 0 }, state: null,
-  init() { addEventListener('gamepadconnected', () => { if (!this.raf) this.loop(); toast('Controller connected. Left stick pans, A works, LB/RB change tool, X photographs, Start opens the menu.', 'info', 3400, null, { ok: () => [...navigator.getGamepads()].some(Boolean) }); }); },
+  raf: 0, state: null, index: -1, held: false, t: 0,
+  init() { addEventListener('gamepadconnected', e => { if (!this.raf) this.loop(); toast(IdlePads.say('Controller connected. Left stick pans, {A} works, {LB} and {RB} change tool, {X} photographs, {Start} opens the menu. {View} sets it up.', e.gamepad.id), 'info', 4400, null, { ok: () => !!IdlePads.pad() }); }); },
   loop() {
     this.raf = requestAnimationFrame(() => this.loop());
-    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []; const gp = pads[0]; if (!gp) { this.state = null; return; }
+    const gp = IdlePads.pad(), depth = LAYERS.depth(), did = IdlePads.read(gp, depth), t = nowMs(), dt = Math.min(.05, (t - this.t) / 1000); this.t = t; if (!gp) { this.state = null; this.index = -1; return; }
     const P = SETTINGS.pad, dz = v => Math.abs(v) < P.dead ? 0 : (v - Math.sign(v) * P.dead) / (1 - P.dead);
-    const now = gp.buttons.map(x => x.pressed), ax = gp.axes;
-    this.state = { lx: dz(ax[0] || 0), ly: dz(ax[1] || 0), rx: dz(ax[2] || 0), ry: dz(ax[3] || 0), a: !!now[0], lt: gp.buttons[6] ? gp.buttons[6].value : 0, rt: gp.buttons[7] ? gp.buttons[7].value : 0 };
+    const ax = gp.axes, a = !!(gp.buttons[0] && gp.buttons[0].pressed); if (gp.index !== this.index) { this.index = gp.index; this.held = a; } if (!a) this.held = false;   // an A that was down before the page heard it digs nothing
+    this.state = { lx: dz(ax[0] || 0), ly: dz(ax[1] || 0), rx: dz(ax[2] || 0), ry: dz(ax[3] || 0), a: a && !this.held, lt: gp.buttons[6] ? gp.buttons[6].value : 0, rt: gp.buttons[7] ? gp.buttons[7].value : 0 };
     if (this.state.lx || this.state.ly || this.state.rx || this.state.ry || this.state.a || this.state.lt > .1 || this.state.rt > .1) { DIGIN.padMode(); R.request(); }
-    const depth = LAYERS.depth();
-    now.forEach((on, i) => { if (on && !this.prev[i]) this.depth[i] = depth; if (!on && this.prev[i] && this.depth[i] === depth) this.fire(i); });
-    // menus: D-pad and left stick move focus, with key-repeat
-    if (depth) { const s = this.state, d = now[12] || s.ly < -.6 ? 'up' : now[13] || s.ly > .6 ? 'down' : now[14] || s.lx < -.6 ? 'left' : now[15] || s.lx > .6 ? 'right' : null, t = nowMs();
-      if (d && (d !== this.rep.dir || t > this.rep.at)) { LAYERS.nav(d); this.rep.at = t + (d === this.rep.dir ? 110 : 380); } this.rep.dir = d; }
-    this.prev = now;
+    if (depth) { const el = LAYERS.top().el; if (did.dir && IdlePads.move(el, did.dir)) AUDIO.sfx('tick'); if (this.state.ry) IdlePads.scroll(el, this.state.ry * 1000 * dt); }
+    did.up.forEach(b => this.fire(b));
   },
   fire(b) {
+    if (b === 8) return IdlePads.open();
     if (LAYERS.depth()) {
-      if (b === 0) { const a = document.activeElement; if (a && a !== document.body && a.click) a.click(); }
+      if (b === 0) { const a = document.activeElement, el = LAYERS.top().el; if (a && el.contains(a)) a.click(); else IdlePads.move(el, 'down'); }
       else if (b === 1) LAYERS.back(); else if (b === 4) LAYERS.tab(-1); else if (b === 5) LAYERS.tab(1); else if (b === 9) LAYERS.closeAll();
       return;
     }
-    if (b === 1) DIGIN.cancel(); else if (b === 2) takePhoto(); else if (b === 3) cycleTool(1); else if (b === 4) cycleTool(-1); else if (b === 5) cycleTool(1);
-    else if (b === 9) openMenu(); else if (b === 8) openBook(); else if (b === 12) openPost(); else if (b === 13) openLift(); else if (b === 14) openTown(); else if (b === 15) openSites(); else if (b === 10) CAM.fit(); else if (b === 11) openNotices();
+    if (b === 1) DIGIN.cancel(); else if (b === 2) takePhoto(); else if (b === 3) openBook(); else if (b === 4) cycleTool(-1); else if (b === 5) cycleTool(1);
+    else if (b === 9) openMenu(); else if (b === 12) openPost(); else if (b === 13) openLift(); else if (b === 14) openTown(); else if (b === 15) openSites(); else if (b === 10) CAM.fit(); else if (b === 11) openNotices();
   },
 };
 
@@ -2535,9 +2534,11 @@ const DIGIN = {
     if (this.pan && this.pan.id === p.id) { CAM.panBy(p.x - ox, p.y - oy, true); return; }
     if (!p.touch) this.hover = [p.x, p.y];
     if (this.work && this.work.id === p.id && !this.work.armed && Math.hypot(p.x - p.x0, p.y - p.y0) > 7) this.work.armed = true;
-    if (this.tape && this.tape.id === p.id) { this.tape.b = CAM.screenToWorld(p.x, p.y); const len = DIG.tapeShow(this.tape.a, this.tape.b); if (len) { const cm = Math.floor(len * 100); if (cm !== this.tape.cm) { this.tape.cm = cm; AUDIO.sfx('tape'); } this.readout(fmtLen(len, true)); } }
+    if (this.tape && this.tape.id === p.id) { this.tape.b = CAM.screenToWorld(p.x, p.y); this.stretch(); }
     this.placeReticle(); this.lens(p);
   },
+  /** the tape as it is now, with its length */
+  stretch() { const T = this.tape, len = DIG.tapeShow(T.a, T.b); if (!len) return; const cm = Math.floor(len * 100); if (cm !== T.cm) { T.cm = cm; AUDIO.sfx('tape'); } this.readout(fmtLen(len, true)); },
   up(e, cancelled) {
     if (this.ignore.delete(e.pointerId)) return;
     const p = this.ptrs.get(e.pointerId); if (!p) return; this.ptrs.delete(e.pointerId);
@@ -2653,6 +2654,12 @@ const DIGIN = {
       if (!this.centreWork) { this.centreWork = true; this.lastW = null; this.sweep = null; if (!GAME.canWork(true)) { this.keyWork = this.padWork = false; KEYS.held.delete(' '); } }
       const [cx, cy] = CAM.centre(), w = CAM.screenToWorld(cx, cy); if (this.keyWork || this.padWork) { this.workAt(w[0], w[1], dt); busy = true; }
     } else if (this.centreWork) { this.centreWork = false; this.endTool(false); }
+    // the tape from the reticle: hold Space or A at one end, move to the other, let go
+    const reel = this.tape && this.tape.id === 'centre' ? this.tape : null;
+    if (reel && t.kind !== 'tape') { this.tape = null; DIG.tapeShow(null); }
+    else if (reel && !this.keyWork && !this.padWork) { this.tape = null; GAME.tapeDone(reel.a, reel.b); DIG.tapeShow(null); }
+    else if (reel) { reel.b = CAM.screenToWorld(...CAM.centre()); this.stretch(); }
+    else if (t.kind === 'tape' && (this.keyWork || this.padWork) && !this.centreTap && !this.tape) { const w = CAM.screenToWorld(...CAM.centre()); this.tape = { id: 'centre', a: w, b: w, cm: 0 }; AUDIO.sfx('zip'); }
     if ((this.keyWork || this.padWork) && !working && !this.centreTap) {   // Space / A with a tap tool acts once at the reticle
       this.centreTap = true; const [cx, cy] = CAM.centre(), w = CAM.screenToWorld(cx, cy);
       if (t.kind === 'loupe') DIG.applyLens(w); else if (t.kind !== 'tape') this.tapTool(t.kind, w);
@@ -4272,8 +4279,8 @@ const VIEWS = {
   },
   hint() {
     const el = $('#hint'); el.textContent = ''; if (!G || !SETTINGS.ui.hints || !G.dig) return;
-    const k = TOOLS[G.tool].kind, m = DIGIN.mode, mv = m === 'touch' ? 'two fingers move and zoom' : m === 'key' ? 'arrows move, Space works' : m === 'pad' ? 'left stick moves, A works' : 'right-drag moves, wheel zooms';
-    const t = { dig: `Hold to dig down, then drag to clear at that depth; ${mv}.`, clean: `Hold, then drag to lift dust from the bone; ${mv}.`, blow: 'Hold to puff the dust off uncovered bone.', spray: 'Mist the sand to lay the dust.', tape: 'Drag from one end of a bone to the other to measure it.', calipers: 'Tap an uncovered bone or shell for its length and breadth.',
+    const k = TOOLS[G.tool].kind, m = DIGIN.mode, mv = m === 'touch' ? 'two fingers move and zoom' : m === 'key' ? 'arrows move, Space works' : m === 'pad' ? IdlePads.say('left stick moves, {A} works') : 'right-drag moves, wheel zooms';
+    const t = { dig: `Hold to dig down, then drag to clear at that depth; ${mv}.`, clean: `Hold, then drag to lift dust from the bone; ${mv}.`, blow: 'Hold to puff the dust off uncovered bone.', spray: 'Mist the sand to lay the dust.', tape: m === 'key' || m === 'pad' ? `Hold ${m === 'key' ? 'Space' : IdlePads.n(0)} at one end of a bone, move to the other end, and let go.` : 'Drag from one end of a bone to the other to measure it.', calipers: 'Tap an uncovered bone or shell for its length and breadth.',
       camera: 'Frame the find in the window, then tap to photograph it.', loupe: 'Move the lens over the sand: bone or stone near the surface shows as a shadow, and the note says how deep.', dowse: 'Tap anywhere, and see what the rod thinks.' }[k];
     if (t) el.append(h('span', { text: t }));
   },
@@ -4338,7 +4345,8 @@ function openMenu() {
   LAYERS.open('Field kit', body => {
     const items = [['Catalogue', 'Every find, with photographs, stamps and notes', () => openBook()], ['Post room', 'Letters, replies and cheques', () => openPost()], ['Ledger', 'Who has paid what, and for what', () => openLedger()], ['Traders', 'Brushes, plaster, film, stationery', () => openTown()],
       ['Dig sites', 'Travel, permits and new digs', () => openSites()], ['Camp & clock', 'Tea, lantern, sieve, and the night', () => openCamp()], ['Lift the find', 'Jacket, crate and catalogue', () => openLift()], ['Recent notices', 'The last ten, if one went by too quickly', () => openNotices()],
-      ['Season', 'Export, import, or start a new season', () => openSettings('data')], ['Settings', 'Graphics, sound, controls, interface', () => openSettings()], ['Field manual', 'How to dig, and the keys', () => openManual()], ['About', `Fossil Hunter II, version ${VERSION}`, () => openAbout()]];
+      ['Season', 'Export, import, or start a new season', () => openSettings('data')], ['Settings', 'Graphics, sound, controls, interface', () => openSettings()], ['Field manual', 'How to dig, and the keys', () => openManual()], ['About', `Fossil Hunter II, version ${VERSION}`, () => openAbout()],
+      ['Controllers', 'Set up a game controller, or choose between several', () => IdlePads.open()], ['All Idle Games', 'Leave the dig for the other games. Your season is kept', () => { saveGame(); location.href = 'index.html'; }]];
     body.append(h('div', { class: 'mmenu' }, items.map(([lb, ds, fn], i) => h('button', { class: 'idx', type: 'button', onclick: fn, 'data-autofocus': i === 0 ? true : null }, h('span', { class: 'no', text: i + 1 }), h('span', {}, h('span', { class: 'lb', text: lb }), h('span', { class: 'ds', text: ds })), h('span', { html: ICON.back.replace('M15 18l-6-6 6-6', 'M9 6l6 6-6 6') })))));
     if (G) body.append(h('p', { class: 'small muted', text: `${G.player.title} ${G.player.name} · ${gameDate(G.day)} · reputation ${G.rep.fame} fame, ${G.rep.sci} science` }));
   }, { kick: 'Menu' });
@@ -4418,7 +4426,7 @@ function openSettings(tab = 'gfx') {
         UI.fader('Wheel zoom speed', null, .4, 2.5, .1, () => SETTINGS.mouse.wheelZoom, v => { SETTINGS.mouse.wheelZoom = v; saveSettings(); }, v => v.toFixed(1) + '×'),
         UI.lever('Move the view with', 'The left button always works the tool', [['right', 'Right drag'], ['middle', 'Middle drag']], () => SETTINGS.mouse.panButton, v => { SETTINGS.mouse.panButton = v; saveSettings(); }),
         UI.grp('Keyboard'), UI.lever('Look around with', null, [['wasd', 'Arrows + WASD'], ['arrows', 'Arrows only']], () => SETTINGS.keys.layout, v => { SETTINGS.keys.layout = v; saveSettings(); }),
-        UI.grp('Gamepad'), UI.fader('Stick dead zone', null, .05, .4, .01, () => SETTINGS.pad.dead, v => { SETTINGS.pad.dead = v; saveSettings(); }, pct),
+        UI.grp('Gamepad'), h('div', { class: 'row' }, btn('Controllers', '', () => IdlePads.open())), UI.fader('Stick dead zone', null, .05, .4, .01, () => SETTINGS.pad.dead, v => { SETTINGS.pad.dead = v; saveSettings(); }, pct),
         UI.fader('Look speed', null, .4, 2.5, .1, () => SETTINGS.pad.speed, v => { SETTINGS.pad.speed = v; saveSettings(); }, v => v.toFixed(1) + '×'),
         UI.sw('Invert vertical', null, () => SETTINGS.pad.invertY, v => { SETTINGS.pad.invertY = v; saveSettings(); }),
         UI.grp('Touch'), UI.sw('Vibrate on finds', 'Phones that support it', () => SETTINGS.touch.haptics, v => { SETTINGS.touch.haptics = v; saveSettings(); if (v) buzz(20); }),
@@ -4439,7 +4447,7 @@ function openSettings(tab = 'gfx') {
 }
 function keyTable() {
   const rows = [['Drag', 'Work with the tool (left button, one finger)'], ['Right drag, two fingers', 'Move the view'], ['Wheel, pinch, + / −', 'Zoom'], ['Arrows, WASD', 'Look around'], ['Space', 'Work at the reticle'], ['1 – 9, [ ]', 'Choose a tool'],
-    ['C', 'Photograph'], ['F', 'Whole site'], ['B / P / T / G / L', 'Book, post, traders, sites, lift'], ['M', 'Menu'], ['N', 'Recent notices'], ['V', 'Sound on or off'], ['Esc', 'Back'], ['Gamepad', 'Left stick looks, right stick zooms, A or RT works, LB/RB tools, X photo, Start menu, right stick click notices']];
+    ['C', 'Photograph'], ['F', 'Whole site'], ['B / P / T / G / L', 'Book, post, traders, sites, lift'], ['M', 'Menu'], ['N', 'Recent notices'], ['V', 'Sound on or off'], ['Esc', 'Back'], ['Gamepad', IdlePads.say('Left stick looks, right stick zooms, {A} or {RT} works, {LB} and {RB} change tool, {X} photo, {Y} catalogue, D-pad: post (up), lift (down), traders (left), sites (right). Press the left stick for the whole site, the right stick for notices. {Start} menu, {View} controllers. In a sheet: {A} choose, {B} back, {LB} and {RB} tabs')]];
   return h('div', { class: 'keys' }, rows.map(([k, d]) => [h('kbd', { text: k }), h('span', { text: d })]));
 }
 async function resetSeason() { store.del(KEY_SAVE); for (const k of await IDB.keys('photos')) await IDB.del('photos', k); await IDB.del('fields', 'dig'); for (const u of PHOTO_URL.values()) URL.revokeObjectURL(u); PHOTO_URL.clear(); G = null; DIG.dispose(); await GAME.idleScene(); refreshAll(); openSetup(); }

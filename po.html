@@ -33,6 +33,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="application-name" content="IdleGames">
+  <script src="gamepad.js"></script>
   <script src="assets/js/pwa.js" defer></script>
   <title>Personal Organiser</title>
   <meta name="description" content="Notes, tasks, calendar, tracker, flash cards, calculator and decision wheel. Local-first: everything stays on this device.">
@@ -506,23 +507,24 @@ const LAYERS = {
   _close() { const l = this.stack.pop(); if (!l) return; l.el.remove(); if (l.onClose) l.onClose(); this.apply(); if (l.prev && document.contains(l.prev)) l.prev.focus({ preventScroll: true }); },
   apply() { const n = this.stack.length; $('#sheets').classList.toggle('on', n > 0); this.stack.forEach((l, i) => { l.el.hidden = i !== n - 1; }); $('#app').inert = n > 0; },
 };
-const GAMEPAD = {
-  prev: [], depth: [], raf: 0,
-  init() { addEventListener('gamepadconnected', () => { if (!this.raf) this.loop(); toast('Controller connected: D-pad to move, A to choose, B to go back, LB/RB to change section.'); }); },
-  focusables() { const root = LAYERS.top() ? LAYERS.top().el : $('#app'); return $$('button:not([disabled]), input:not([type=hidden]), select, textarea, a[href], [tabindex="0"]', root).filter(e => e.offsetParent !== null); },
-  move(d) { const f = this.focusables(); if (!f.length) return; const i = f.indexOf(document.activeElement); const n = f[Math.max(0, Math.min(f.length - 1, i < 0 ? 0 : i + d))]; n.focus(); n.scrollIntoView({ block: 'nearest' }); },
+const GAMEPAD = {   // moving, holding and letting go come from gamepad.js §7
+  raf: 0, last: 0,
+  init() { addEventListener('gamepadconnected', e => { if (!this.raf) this.loop(performance.now()); toast(IdlePads.say('Controller connected: D-pad to move, {A} to choose, {B} to go back, {LB} and {RB} to change section. {View} sets it up.', e.gamepad.id)); }); },
+  root: () => LAYERS.stack.length ? LAYERS.top().el : $('#app'),
   fire(b) {
-    if (b === 12 || b === 14) this.move(-1); else if (b === 13 || b === 15) this.move(1);
-    else if (b === 0) { const a = document.activeElement; if (a && a !== document.body && a.click) a.click(); }
-    else if (b === 1) { if (LAYERS.stack.length) LAYERS.back(); }
-    else if ((b === 4 || b === 5) && !LAYERS.stack.length) { const i = SECTIONS.findIndex(s => s.id === VIEW.cur); VIEW.show(SECTIONS[(i + (b === 5 ? 1 : -1) + SECTIONS.length) % SECTIONS.length].id); }
+    const open = LAYERS.stack.length, a = document.activeElement;
+    if (b === 0) { if (a && a !== document.body && this.root().contains(a)) a.click(); else IdlePads.move(this.root(), 'down'); }
+    else if (b === 1) { if (open) LAYERS.back(); }
+    else if (b === 8) IdlePads.open();
+    else if (open) { if (b === 9) LAYERS.closeAll(); }
+    else if (b === 4 || b === 5) { const i = SECTIONS.findIndex(s => s.id === VIEW.cur); VIEW.show(SECTIONS[(i + (b === 5 ? 1 : -1) + SECTIONS.length) % SECTIONS.length].id); }
   },
-  loop() {
-    this.raf = requestAnimationFrame(() => this.loop());
-    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []; if (!pads.length) return;
-    const gp = pads[0], now = gp.buttons.map(x => x.pressed), ay = gp.axes[1] || 0; now[12] = now[12] || ay < -.6; now[13] = now[13] || ay > .6;
-    now.forEach((on, i) => { if (on && !this.prev[i]) this.depth[i] = LAYERS.stack.length; if (!on && this.prev[i] && this.depth[i] === LAYERS.stack.length) this.fire(i); });
-    this.prev = now;
+  loop(t) {
+    this.raf = requestAnimationFrame(x => this.loop(x)); const dt = Math.min(.05, (t - this.last) / 1000); this.last = t;
+    const gp = IdlePads.pad(), did = IdlePads.read(gp, LAYERS.stack.length); if (!gp) return;
+    const ry = gp.axes[3] || 0; if (Math.abs(ry) > .2) IdlePads.scroll(this.root(), ry * 1100 * dt);
+    if (did.dir) IdlePads.move(this.root(), did.dir);
+    did.up.forEach(b => this.fire(b));
   },
 };
 /** drag rows by their handle (direct: the row follows the finger), or Alt+Up/Down on a focused row.
@@ -1699,7 +1701,7 @@ function openSettings() {
     file.addEventListener('change', () => { const f = file.files[0]; file.value = ''; if (!f) return; f.text().then(txt => { let o; try { o = JSON.parse(txt); if (!o || typeof o !== 'object') throw new Error('not an object'); } catch (e) { toast(`That file is not a valid backup (${e.message}).`, 'error'); return; } LAYERS.closeAll(); setTimeout(() => replaceAll(o, 'Backup imported.'), 60); }); });
     const counts = `${plural(state.notes.length, 'note')}, ${plural(state.tasks.length, 'task')}, ${plural(Object.values(state.events).reduce((s, a) => s + a.length, 0), 'event')}, ${plural(state.cards.length, 'card')}, ${plural(state.tracker.metrics.length, 'metric')}`;
     b.append(
-      h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), themes),
+      h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), themes), h('div', { class: 'sec' }, h('h3', { text: 'Controllers' }), h('button', { class: 'btn', type: 'button', text: 'Your controllers', onclick: () => IdlePads.open() })),
       h('div', { class: 'sec' }, h('h3', { text: 'Your data' }), h('p', { class: 'small', text: `Stored only on this device: ${counts}.` }),
         h('div', { class: 'bar' }, h('button', { class: 'btn primary', type: 'button', html: btnHTML(ICON.save, 'Download backup'), onclick: () => download(JSON.stringify(state, null, 2), `personal-organiser-${stamp()}.json`, 'application/json') }),
           h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.upload, 'Restore from backup…'), onclick: () => file.click() }), file),

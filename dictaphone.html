@@ -30,6 +30,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="application-name" content="IdleGames">
   <meta name="color-scheme" content="light dark">
+  <script src="gamepad.js"></script>
   <script src="assets/js/pwa.js" defer></script>
   <title>Dictaphone</title>
   <meta name="description" content="Record, play back and add to voice notes, export WAV, and transcribe on your device. Nothing is uploaded.">
@@ -348,24 +349,24 @@ const LAYERS = {
   _close() { const l = this.stack.pop(); if (!l) return; l.el.remove(); if (l.onClose) l.onClose(); this.apply(); if (l.prev && document.contains(l.prev)) l.prev.focus({ preventScroll: true }); },
   apply() { const n = this.stack.length; $('#sheets').classList.toggle('on', n > 0); this.stack.forEach((l, i) => { l.el.hidden = i !== n - 1; }); $('#app').inert = n > 0; },
 };
-const GAMEPAD = {
-  prev: [], depth: [], raf: 0,
-  init() { addEventListener('gamepadconnected', () => { if (!this.raf) this.loop(); toast('Controller connected: D-pad to move, A to choose, B to go back, X to play or pause.'); }); },
-  focusables() { const root = LAYERS.top() ? LAYERS.top().el : $('#app'); return $$('button:not([disabled]), input:not([type=hidden]), a[href], [tabindex="0"]', root).filter(e => e.offsetParent !== null); },
-  move(d) { const f = this.focusables(); if (!f.length) return; const i = f.indexOf(document.activeElement); const n = f[Math.max(0, Math.min(f.length - 1, i < 0 ? 0 : i + d))]; n.focus(); n.scrollIntoView({ block: 'nearest' }); },
+const GAMEPAD = {   // moving, holding and letting go come from gamepad.js §7
+  raf: 0, last: 0,
+  init() { addEventListener('gamepadconnected', e => { if (!this.raf) this.loop(performance.now()); toast(IdlePads.say('Controller connected: D-pad to move, {A} to choose, {B} to go back, {X} to play or pause. {View} sets it up.', e.gamepad.id)); }); },
+  root: () => LAYERS.stack.length ? LAYERS.top().el : $('#app'),
   fire(b) {
-    if (b === 12 || b === 14) this.move(-1); else if (b === 13 || b === 15) this.move(1);
-    else if (b === 0) { const a = document.activeElement; if (a && a !== document.body && a.click) a.click(); }
-    else if (b === 1) { if (LAYERS.stack.length) LAYERS.back(); }
-    else if (b === 2 && !LAYERS.stack.length) DP.togglePlay();
-    else if (b === 4 && !LAYERS.stack.length) DP.skip(-10); else if (b === 5 && !LAYERS.stack.length) DP.skip(10);
+    const open = LAYERS.stack.length, a = document.activeElement;
+    if (b === 0) { if (a && a !== document.body && this.root().contains(a)) a.click(); else IdlePads.move(this.root(), 'down'); }
+    else if (b === 1) { if (open) LAYERS.back(); }
+    else if (b === 8) IdlePads.open();
+    else if (open) { if (b === 9) history.go(-open); }
+    else if (b === 2) DP.togglePlay(); else if (b === 4) DP.skip(-10); else if (b === 5) DP.skip(10);
   },
-  loop() {
-    this.raf = requestAnimationFrame(() => this.loop());
-    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []; if (!pads.length) return;
-    const gp = pads[0], now = gp.buttons.map(x => x.pressed), ay = gp.axes[1] || 0; now[12] = now[12] || ay < -.6; now[13] = now[13] || ay > .6;
-    now.forEach((on, i) => { if (on && !this.prev[i]) this.depth[i] = LAYERS.stack.length; if (!on && this.prev[i] && this.depth[i] === LAYERS.stack.length) this.fire(i); });
-    this.prev = now;
+  loop(t) {
+    this.raf = requestAnimationFrame(x => this.loop(x)); const dt = Math.min(.05, (t - this.last) / 1000); this.last = t;
+    const gp = IdlePads.pad(), did = IdlePads.read(gp, LAYERS.stack.length); if (!gp) return;
+    const ry = gp.axes[3] || 0; if (Math.abs(ry) > .2) IdlePads.scroll(this.root(), ry * 1100 * dt);
+    if (did.dir) IdlePads.move(this.root(), did.dir);
+    did.up.forEach(b => this.fire(b));
   },
 };
 
@@ -720,14 +721,14 @@ function openHelp() {
         h('li', { html: '<b>Transcribe</b> (experimental) turns speech into text on this device.' }))),
       h('div', { class: 'sec' }, h('h3', { text: 'Keyboard' }), keys,
         h('p', { class: 'small', html: 'On the waveform, <kbd>←</kbd> <kbd>→</kbd> move 5 seconds and <kbd>Home</kbd> <kbd>End</kbd> jump to the start or end.' })),
-      h('div', { class: 'sec' }, h('h3', { text: 'Controller' }), h('p', { class: 'small', text: 'D-pad moves between buttons, A presses, B goes back, X plays or pauses, LB and RB skip 10 seconds.' })));
+      h('div', { class: 'sec' }, h('h3', { text: 'Controller' }), h('p', { class: 'small', text: IdlePads.say('D-pad moves between buttons, {A} presses, {B} goes back, {X} plays or pauses, {LB} and {RB} skip 10 seconds.') })));
   });
 }
 function openSettings() {
   LAYERS.open('Settings', b => {
     const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Theme' }), paint = () => $$('button', seg).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.t === THEME.get())));
     for (const [t, ic, l] of [['system', ICON.auto, 'Automatic'], ['light', ICON.sun, 'Light'], ['dark', ICON.moon, 'Dark']]) seg.append(h('button', { class: 'btn', type: 'button', 'data-t': t, html: btnHTML(ic, l), onclick: () => { THEME.set(t); paint(); } }));
-    paint(); b.append(h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), seg));
+    paint(); b.append(h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), seg), h('div', { class: 'sec' }, h('h3', { text: 'Controllers' }), h('button', { class: 'btn', type: 'button', text: 'Your controllers', onclick: () => IdlePads.open() })));
   });
 }
 function confirmErase() {

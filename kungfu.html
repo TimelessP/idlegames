@@ -656,6 +656,11 @@
             gap: 15px;
         }
 
+        .settingsFooter .menuBtn:focus {
+            outline: 3px solid #ffcc66;
+            outline-offset: 3px;
+        }
+
         .settingsFooter .menuBtn {
             max-width: 320px;
         }
@@ -685,6 +690,7 @@
 
         .hidden { display: none !important; }
     </style>
+<script src="gamepad.js"></script>
 </head>
 <body>
     <div id="gameContainer">
@@ -705,6 +711,7 @@
                         <span class="comingSoon">Coming Soon</span>
                     </button>
                     <button class="menuBtn secondary" id="btnSettings" data-index="3">Settings</button>
+                    <button class="menuBtn secondary" id="btnAllGames" data-index="4">All Idle Games</button>
                 </div>
             </div>
         </div>
@@ -792,9 +799,11 @@
                                 </div>
                             </div>
                             <p style="color: #888; font-size: 14px; line-height: 1.6;">
-                                Gamepads are automatically detected. Player 1 uses Gamepad 1, Player 2 uses Gamepad 2.<br>
-                                Press any button on a gamepad to wake it up if not detected.
+                                Player 1 plays with whichever gamepad is being used. Press any button on it to wake it up.<br>
+                                Buttons swapped, or named differently on yours? Set it up once, for every game here.
+                                The fighting buttons are under Player 1; these are for the menus:
                             </p>
+                            <div class="settingsActions"><button class="actionBtn" id="btnSetUpControllers">Set up controllers</button></div>
                             <div class="controlsGrid" id="gpControlsGrid" style="margin-top: 20px;">
                                 <!-- Populated by JS -->
                             </div>
@@ -887,6 +896,7 @@
             <h1>Paused</h1>
             <div class="menuContainer">
                 <button class="menuBtn selected" id="btnResume">Continue</button>
+                <button class="menuBtn secondary" id="btnPauseControllers">Controllers</button>
                 <button class="menuBtn secondary" id="btnQuitToTitle">Quit to Title</button>
             </div>
         </div>
@@ -960,14 +970,16 @@
         
         // Default P1 bindings: [keyboard, gamepad]
         // WASD movement, C/X punch/kick, E interact, Q pause
+        // Controller: the left stick moves (the D-pad always does as well), A punches, X kicks, Y picks up and drops, Start pauses.
+        // Buttons 0 to 3 are A, B, X, Y by name on every controller: see gamepad.js
         const DEFAULT_P1_BINDINGS = {
             left: ['KeyA', {type:'axis', axis:0, dir:-1}],
             right: ['KeyD', {type:'axis', axis:0, dir:1}],
             up: ['KeyW', {type:'axis', axis:1, dir:-1}],  // Left stick up
             down: ['KeyS', {type:'axis', axis:1, dir:1}], // Left stick down
-            punch: ['KeyC', {type:'button', btn:2}], // X
-            kick: ['KeyX', {type:'button', btn:1}],  // B
-            interact: ['KeyE', {type:'button', btn:4}], // LB
+            punch: ['KeyC', {type:'button', btn:0}], // A
+            kick: ['KeyX', {type:'button', btn:2}],  // X
+            interact: ['KeyE', {type:'button', btn:3}], // Y
             pause: ['KeyQ', {type:'button', btn:9}]  // Start
         };
         
@@ -978,12 +990,22 @@
             right: ['KeyL', {type:'axis', axis:0, dir:1}],
             up: ['KeyI', {type:'axis', axis:1, dir:-1}],
             down: ['KeyK', {type:'axis', axis:1, dir:1}],
-            punch: ['KeyM', {type:'button', btn:2}],
-            kick: ['KeyN', {type:'button', btn:1}],
-            interact: ['KeyO', {type:'button', btn:4}],
+            punch: ['KeyM', {type:'button', btn:0}],
+            kick: ['KeyN', {type:'button', btn:2}],
+            interact: ['KeyO', {type:'button', btn:3}],
             pause: ['KeyP', {type:'button', btn:9}]
         };
         
+        // Saves from before 2027 hold the old controller defaults (X, B, LB). A preset nobody changed gets the new ones; any other stays.
+        const PAD_DEFAULTS = 2, OLD_PAD_BUTTONS = { punch: 2, kick: 1, interact: 4, pause: 9 };
+        function migratePadDefaults(playerConfig, defaults) {
+            (playerConfig.presets || []).forEach(preset => {
+                const untouched = CONTROL_ACTIONS.every(a => Array.isArray(preset[a]) &&
+                    bindingsEqual(preset[a][1], a in OLD_PAD_BUTTONS ? { type: 'button', btn: OLD_PAD_BUTTONS[a] } : defaults[a][1]));
+                if (untouched) for (const a in OLD_PAD_BUTTONS) preset[a][1] = { ...defaults[a][1] };
+            });
+        }
+
         // Helper to deep clone bindings (handles nested objects and arrays)
         function cloneBindings(template) {
             const clone = {};
@@ -1025,7 +1047,8 @@
                 ],
                 gamepadIndex: 1
             },
-            debug: { ...DEFAULT_DEBUG_KEYS }
+            debug: { ...DEFAULT_DEBUG_KEYS },
+            padDefaults: PAD_DEFAULTS
         };
         
         // Load saved configuration
@@ -1038,11 +1061,16 @@
                     controlConfig = {
                         player1: { ...controlConfig.player1, ...parsed.player1 },
                         player2: { ...controlConfig.player2, ...parsed.player2 },
-                        debug: { ...controlConfig.debug, ...parsed.debug }
+                        debug: { ...controlConfig.debug, ...parsed.debug },
+                        padDefaults: PAD_DEFAULTS
                     };
                     // Migrate old single-key bindings to array format
                     migrateBindingsToArray(controlConfig.player1);
                     migrateBindingsToArray(controlConfig.player2);
+                    if (parsed.padDefaults !== PAD_DEFAULTS) {
+                        migratePadDefaults(controlConfig.player1, DEFAULT_P1_BINDINGS);
+                        migratePadDefaults(controlConfig.player2, DEFAULT_P2_BINDINGS);
+                    }
                 }
             } catch (e) {
                 console.warn('Could not load control config:', e);
@@ -1076,11 +1104,25 @@
             return pConfig.presets[pConfig.activePreset];
         }
         
-        // Get the gamepad for a player
+        // Get the gamepad for a player. There is one player for now, and whichever controller is being used is theirs
+        let activePadIndex = -1;
         function getPlayerGamepad(playerNum) {
-            const pConfig = playerNum === 1 ? controlConfig.player1 : controlConfig.player2;
-            const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-            return gamepads[pConfig.gamepadIndex] || null;
+            const pads = (navigator.getGamepads ? [...navigator.getGamepads()] : []).filter(g => g && g.connected);
+            if (playerNum === 2) return pads.find(g => g.index === controlConfig.player2.gamepadIndex) || null;
+            const busy = g => g.buttons.some(b => b.pressed), cur = pads.find(g => g.index === activePadIndex);
+            const pad = cur && busy(cur) ? cur : pads.find(g => g !== cur && busy(g)) || cur || pads[0] || null;
+            if (pad) activePadIndex = pad.index;
+            return pad;
+        }
+
+        // A button is down (some triggers only report a value)
+        function padDown(gamepad, i) {
+            const b = gamepad && gamepad.buttons && gamepad.buttons[i];
+            return !!b && (b.pressed || b.value > 0.5);
+        }
+
+        function padButtonBound(binds, btn) {
+            return CONTROL_ACTIONS.some(a => [].concat(binds[a]).some(b => b && b.type === 'button' && b.btn === btn));
         }
         
         // Check if a single binding matches keyboard key
@@ -1094,7 +1136,7 @@
             if (!binding || typeof binding !== 'object' || !gamepad) return false;
             const AXIS_THRESHOLD = 0.5;
             if (binding.type === 'button') {
-                return !!gamepad.buttons && !!gamepad.buttons[binding.btn] && !!gamepad.buttons[binding.btn].pressed;
+                return padDown(gamepad, binding.btn);
             } else if (binding.type === 'axis') {
                 const axes = gamepad.axes || [];
                 const val = axes.length > binding.axis ? (axes[binding.axis] || 0) : 0;
@@ -1140,6 +1182,10 @@
             CONTROL_ACTIONS.forEach(action => {
                 state[action] = isActionPressed(binds, action, gamepad);
             });
+            // The D-pad moves as well as the stick, unless one of its buttons was given another job
+            for (const [action, btn] of [['up', 12], ['down', 13], ['left', 14], ['right', 15]]) {
+                if (padDown(gamepad, btn) && !padButtonBound(binds, btn)) state[action] = true;
+            }
             return state;
         }
 
@@ -1151,23 +1197,6 @@
             return edges;
         }
 
-        // Menu helpers (these are still configurable bindings; no hard-coded buttons)
-        function isConfirmPressed(actions) {
-            return !!(actions.punch || actions.interact);
-        }
-
-        function isConfirmEdge(edges) {
-            return !!(edges.punch || edges.interact);
-        }
-
-        function isBackPressed(actions) {
-            return !!(actions.kick || actions.pause);
-        }
-
-        function isBackEdge(edges) {
-            return !!(edges.kick || edges.pause);
-        }
-        
         // Format binding for display
         function formatBindingName(binding) {
             if (!binding) return '---';
@@ -1176,11 +1205,9 @@
             if (typeof binding === 'object') {
                 if (binding.type === 'button') {
                     const btnNames = {
-                        0: 'A', 1: 'B', 2: 'X', 3: 'Y',
-                        4: 'LB', 5: 'RB', 6: 'LT', 7: 'RT',
-                        8: 'Back', 9: 'Start', 10: 'LS', 11: 'RS',
-                        12: 'D↑', 13: 'D↓', 14: 'D←', 15: 'D→'
+                        10: 'L3', 11: 'R3', 12: 'D↑', 13: 'D↓', 14: 'D←', 15: 'D→', 16: 'Home'
                     };
+                    if (binding.btn < 10) return '🎮' + IdlePads.badge(binding.btn);
                     return '🎮' + (btnNames[binding.btn] || `B${binding.btn}`);
                 } else if (binding.type === 'axis') {
                     const axisNames = { 0: 'LX', 1: 'LY', 2: 'RX', 3: 'RY' };
@@ -1744,16 +1771,40 @@
         }
         
         function updateGamepadStatus() {
-            const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-            
-            const gp1 = gamepads[0];
-            const gp2 = gamepads[1];
-            
-            document.getElementById('gp1Dot').classList.toggle('connected', !!gp1);
-            document.getElementById('gp1Status').textContent = gp1 ? (gp1.id.slice(0, 30) + '...') : 'Not Connected';
-            
-            document.getElementById('gp2Dot').classList.toggle('connected', !!gp2);
-            document.getElementById('gp2Status').textContent = gp2 ? (gp2.id.slice(0, 30) + '...') : 'Not Connected';
+            const gp1 = getPlayerGamepad(1);
+            const gp2 = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(g => g && g.connected && g !== gp1 && g.index !== activePadIndex);
+            [[1, gp1], [2, gp2]].forEach(([n, gp]) => {
+                document.getElementById(`gp${n}Dot`).classList.toggle('connected', !!gp);
+                document.getElementById(`gp${n}Status`).textContent = gp ? IdlePads.name(gp.id) : 'Not Connected';
+            });
+            const rows = [['Move', 'D-pad, left stick'], ['Choose', '{A}'], ['Back', '{B}'], ['Pause, resume', '{Start}'], ['Previous, next tab', '{LB}, {RB}'], ['Controllers', '{View}']];
+            document.getElementById('gpControlsGrid').innerHTML = rows.map(([what, btn]) =>
+                `<div class="controlMapping"><span class="controlLabel">${what}</span><span class="controlKeyGroup"><span>${IdlePads.say(btn)}</span></span></div>`).join('');
+        }
+
+        // Another controller, or other names for its buttons: say so wherever they are written
+        function refreshPadNames() {
+            if (currentScreen !== 'settings' || settingsListeningFor) return;
+            const a = document.activeElement, at = a && a.classList.contains('controlKey') && !a.dataset.debug ? a.dataset : null;
+            renderControlsGrid(1);
+            renderControlsGrid(2);
+            updateGamepadStatus();
+            if (at) focusSlot(at.player, at.action, at.slot);
+        }
+
+        // The grids are built anew after each change: keep the focus where it was
+        function focusSlot(player, action, slot) {
+            document.querySelector(`#p${player}ControlsGrid .controlKey[data-action="${action}"][data-slot="${slot}"]`)?.focus();
+        }
+
+        function cancelListening() {
+            if (!settingsListeningFor || settingsListeningFor.debug) return;
+            const { player, action, slot, gamepadPollId } = settingsListeningFor;
+            if (gamepadPollId) cancelAnimationFrame(gamepadPollId);
+            settingsListeningFor = null;
+            renderControlsGrid(1);
+            renderControlsGrid(2);
+            focusSlot(player, action, slot);
         }
         
         function startListening(playerNum, action, element, slot = 0, options = {}) {
@@ -1779,7 +1830,10 @@
                 ignoreKeyUntil: options.initiatorKeyCode ? (performance.now() + 250) : 0
             };
             element.classList.add('listening');
-            element.textContent = '...';
+            element.textContent = 'Press…';
+            // Any button can be chosen, so none is left to say "never mind": waiting does
+            const me = settingsListeningFor;
+            setTimeout(() => { if (settingsListeningFor === me) cancelListening(); }, 6000);
 
             // Reset last state so axis/button changes are detected reliably
             lastGamepadState = { buttons: [], axes: [] };
@@ -1800,7 +1854,7 @@
                 // was already slightly off-center, and avoids accidental instant binds).
                 if (!settingsListeningFor.baseline) {
                     settingsListeningFor.baseline = {
-                        buttons: (gamepad.buttons || []).map(b => !!b && !!b.pressed),
+                        buttons: (gamepad.buttons || []).map((_, i) => padDown(gamepad, i)),
                         axes: [...(gamepad.axes || [])]
                     };
                     // Prime last state too
@@ -1813,7 +1867,7 @@
 
                 // Check for new button press
                 for (let i = 0; i < gamepad.buttons.length; i++) {
-                    const pressed = gamepad.buttons[i]?.pressed;
+                    const pressed = padDown(gamepad, i);
                     const wasPressed = lastGamepadState.buttons[i];
                     if (pressed && !wasPressed) {
                         // New button press detected
@@ -1838,7 +1892,7 @@
                 }
                 
                 // Update last state
-                lastGamepadState.buttons = gamepad.buttons.map(b => b?.pressed);
+                lastGamepadState.buttons = gamepad.buttons.map((_, i) => padDown(gamepad, i));
                 lastGamepadState.axes = [...gamepad.axes];
             }
             
@@ -1871,22 +1925,12 @@
             renderControlsGrid(1);
             renderControlsGrid(2);
 
-            // Prevent the newly-bound (and possibly still-held) input from immediately
-            // triggering settings navigation.
-            suppressSettingsNavUntil = performance.now() + 250;
-
-            if (gpBinding?.type === 'button') {
-                suppressSettingsNavWaitForRelease = { kind: 'gamepad-button', player, btn: gpBinding.btn };
-            } else if (gpBinding?.type === 'axis') {
-                const baseline = settingsListeningFor?.baseline?.axes?.[gpBinding.axis] ?? 0;
-                suppressSettingsNavWaitForRelease = { kind: 'gamepad-axis', player, axis: gpBinding.axis, baseline };
-            }
-            
             element.classList.remove('listening');
             if (settingsListeningFor.gamepadPollId) {
                 cancelAnimationFrame(settingsListeningFor.gamepadPollId);
             }
             settingsListeningFor = null;
+            focusSlot(player, action, slot);
         }
         
         function handleSettingsKeydown(e) {
@@ -1926,12 +1970,12 @@
                 renderControlsGrid(1);
                 renderControlsGrid(2);
 
-                suppressSettingsNavUntil = performance.now() + 250;
                 element.classList.remove('listening');
                 if (settingsListeningFor.gamepadPollId) {
                     cancelAnimationFrame(settingsListeningFor.gamepadPollId);
                 }
                 settingsListeningFor = null;
+                focusSlot(player, action, slot);
                 return true;
             }
             
@@ -1958,14 +2002,12 @@
             renderControlsGrid(1);
             renderControlsGrid(2);
 
-            suppressSettingsNavUntil = performance.now() + 250;
-            suppressSettingsNavWaitForRelease = { kind: 'key', code: newKey };
-            
             element.classList.remove('listening');
             if (settingsListeningFor.gamepadPollId) {
                 cancelAnimationFrame(settingsListeningFor.gamepadPollId);
             }
             settingsListeningFor = null;
+            focusSlot(player, action, slot);
             
             return true;
         }
@@ -2362,7 +2404,7 @@
             ctx.font = '14px sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'bottom';
-            ctx.fillText('[ press any key ]', ARENA_WIDTH / 2, ARENA_HEIGHT - 20);
+            ctx.fillText(PADMENU.used ? IdlePads.say('[ press {A} ]') : '[ press any key ]', ARENA_WIDTH / 2, ARENA_HEIGHT - 20);
             ctx.restore();
         }
         const STAMINA_JUMP_COST = 15;
@@ -6496,50 +6538,6 @@
         // Track previous Player 1 action state for edge detection
         let lastP1Actions = null;
 
-        // When rebinding controls in Settings, suppress menu navigation briefly after
-        // a bind is applied (prevents the newly-bound input from immediately acting
-        // as Back/Confirm in the same frame).
-        let suppressSettingsNavUntil = 0;
-
-        // Additionally, suppress navigation until the newly-bound input is released.
-        // This prevents special buttons (e.g., Home) from immediately triggering Back.
-        let suppressSettingsNavWaitForRelease = null;
-
-        function isSettingsNavSuppressed() {
-            if (performance.now() < suppressSettingsNavUntil) return true;
-            if (!suppressSettingsNavWaitForRelease) return false;
-
-            const s = suppressSettingsNavWaitForRelease;
-            if (s.kind === 'key') {
-                if (keys[s.code]) return true;
-                suppressSettingsNavWaitForRelease = null;
-                return false;
-            }
-
-            const gamepad = getPlayerGamepad(s.player);
-            if (!gamepad) {
-                suppressSettingsNavWaitForRelease = null;
-                return false;
-            }
-
-            if (s.kind === 'gamepad-button') {
-                if (gamepad.buttons?.[s.btn]?.pressed) return true;
-                suppressSettingsNavWaitForRelease = null;
-                return false;
-            }
-
-            if (s.kind === 'gamepad-axis') {
-                const val = (gamepad.axes?.[s.axis] ?? 0);
-                const base = (s.baseline ?? 0);
-                if (Math.abs(val - base) > 0.25) return true;
-                suppressSettingsNavWaitForRelease = null;
-                return false;
-            }
-
-            suppressSettingsNavWaitForRelease = null;
-            return false;
-        }
-
         // Gamepad sprint (double-tap left/right action)
         let lastMoveTapTime = 0;
         let lastMoveTapDir = 0;
@@ -6547,73 +6545,103 @@
         // Debug state
         let debugMode = false;
         let debugBuffer = '';
-        
-        function handleMenuNavAction(action) {
-            if (currentScreen === 'title') {
-                if (action === 'up') updateMenuSelection(-1);
-                if (action === 'down') updateMenuSelection(1);
-                if (action === 'confirm') activateMenuSelection();
-            } else if (currentScreen === 'settings') {
-                const focusedEl = document.activeElement;
-                const isInTabs = focusedEl && focusedEl.classList.contains('settingsTab');
-                
-                if (action === 'back') {
-                    showTitleScreen();
+
+        // ==================== CONTROLLER IN THE MENUS ====================
+        // Fixed buttons, the same in every Idle Games page, whatever the fight bindings say: so nobody can rebind themselves
+        // out of a menu. D-pad or left stick moves, A chooses, B goes back, Start pauses and resumes, View lists the controllers,
+        // LB and RB change the settings tab. Buttons act on release, and only in the place where they were pressed.
+        // Keys are not handled here: the keydown listener does those. Which button is A comes from gamepad.js.
+        const PADMENU = {
+            was: null, began: [], index: -1, pauseWas: false,
+            dir: null, dirPlace: '', next: 0,
+            used: false,   // the last input came from a controller (for the hints on screen)
+            place() {
+                if (currentScreen === 'settings') return settingsListeningFor ? 'listening' : 'settings';
+                return currentScreen === 'game' ? gameState : 'title';
+            },
+            pausePressed(g) {
+                const binds = getPlayerKeybinds(1), b = binds.pause;
+                if ((Array.isArray(b) ? b : [b]).some(x => bindingMatchesGamepad(x, g))) return true;
+                return !padButtonBound(binds, 9) && padDown(g, 9);   // Start pauses even if nothing was bound to pause
+            },
+            tick(t) {
+                const g = getPlayerGamepad(1);
+                if (!g) { this.was = null; return; }
+                const now = g.buttons.map((_, i) => padDown(g, i)), place = this.place(), pause = this.pausePressed(g);
+                if (!this.was || this.index !== g.index) { this.index = g.index; this.was = now; this.began = []; this.pauseWas = pause; }
+                const was = this.was, pauseEdge = pause && !this.pauseWas;
+                this.was = now; this.pauseWas = pause;
+                if (now.some(Boolean)) this.used = true;
+                for (let i = 0; i < now.length; i++) {
+                    if (now[i] && !was[i]) this.began[i] = place;
+                    else if (!now[i] && was[i] && this.began[i] === place && this.place() === place) this.fire(i, place, g);
+                }
+                if (pauseEdge && place === 'fighting') togglePause();   // in a fight every moment counts: on the press
+
+                const [x = 0, y = 0] = g.axes, th = this.dir ? 0.4 : 0.6;
+                const dir = now[12] ? 'up' : now[13] ? 'down' : now[14] ? 'left' : now[15] ? 'right'
+                    : Math.max(Math.abs(x), Math.abs(y)) < th ? null : Math.abs(y) >= Math.abs(x) ? (y < 0 ? 'up' : 'down') : (x < 0 ? 'left' : 'right');
+                const here = this.place();
+                if (here !== this.dirPlace) { this.dirPlace = here; this.dir = dir; this.next = Infinity; }   // held from before: let go first
+                else if (dir && (dir !== this.dir || t > this.next)) { this.next = t + (dir === this.dir ? 130 : 340); this.dir = dir; this.nav(dir, here); }
+                else if (!dir) this.dir = null;
+            },
+            fire(b, place, g) {
+                if (b === 8 && ['title', 'settings', 'paused'].includes(place)) { IdlePads.open(); return; }
+                if (place === 'title') { if (b === 0 || b === 9) activateMenuSelection(); }
+                else if (place === 'paused') {
+                    if (b === 0) activatePauseMenuSelection();
+                    else if (b === 1 || b === 9) togglePause();
+                }
+                else if (place === 'dialog') { if (b < 4 || b === 9) advanceDialog(); }
+                else if (place === 'gameOver' || place === 'victory') { if (b === 0 || b === 9) restartGame(); }
+                else if (place === 'settings') {
+                    if (b === 0) document.activeElement?.click();
+                    else if (b === 1 || b === 9) showTitleScreen();
+                    else if (b === 4 || b === 5) this.tab(b === 5 ? 1 : -1);
+                }
+            },
+            nav(dir, place) {
+                const d = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
+                if (place === 'title') { if (d) updateMenuSelection(d); }
+                else if (place === 'paused') { if (d) navigatePauseMenu(d); }
+                else if (place === 'settings') this.navSettings(dir);
+            },
+            tabs() { return [...document.querySelectorAll('.settingsTab')].filter(t => t.style.display !== 'none'); },
+            tab(d) {
+                const tabs = this.tabs(), i = tabs.findIndex(t => t.classList.contains('active')), to = tabs[(i + d + tabs.length) % tabs.length];
+                to.click(); this.focus(to);
+            },
+            focus(el) { if (!el) return; el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); },
+            /** where something is laid out: not on screen, as the whole game may be turned on its side on a phone */
+            box(el) { let x = 0, y = 0; for (let e = el; e; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; } return { l: x, r: x + el.offsetWidth, t: y, b: y + el.offsetHeight }; },
+            navSettings(dir) {
+                const a = document.activeElement, tabs = this.tabs(), active = tabs.find(t => t.classList.contains('active')), back = document.getElementById('btnBackToTitle');
+                const panel = [...document.querySelectorAll('.settingsPanel.active [tabindex="0"], .settingsPanel.active button:not(:disabled), .settingsPanel.active a')].filter(e => e.offsetParent);
+                const i = tabs.indexOf(a);
+                if (i >= 0) {   // the tabs: moving onto one shows it
+                    if (dir === 'right') return this.focus(panel[0] || back);
+                    const to = dir === 'up' ? tabs[i - 1] : dir === 'down' ? tabs[i + 1] || back : null;
+                    if (to) { if (to !== back) to.click(); this.focus(to); }
                     return;
                 }
-                
-                // Helper to get all focusables including back button
-                const getAllSettingsFocusables = () => {
-                    const activePanel = document.querySelector('.settingsPanel.active');
-                    const panelFocusables = activePanel ? 
-                        Array.from(activePanel.querySelectorAll('[tabindex="0"], button:not(:disabled), a')) : [];
-                    const backBtn = document.getElementById('btnBackToTitle');
-                    return [...panelFocusables, backBtn];
-                };
-                
-                if (isInTabs) {
-                    const tabs = Array.from(document.querySelectorAll('.settingsTab')).filter(t => t.style.display !== 'none');
-                    const currentIdx = tabs.indexOf(focusedEl);
-                    
-                    if (action === 'up' && currentIdx > 0) {
-                        tabs[currentIdx - 1].focus();
-                    } else if (action === 'down' && currentIdx < tabs.length - 1) {
-                        tabs[currentIdx + 1].focus();
-                    } else if (action === 'confirm' || action === 'right') {
-                        // Activate tab if not already active
-                        if (!focusedEl.classList.contains('active')) {
-                            focusedEl.click();
-                        }
-                        // Move focus into panel
-                        setTimeout(() => {
-                            const focusables = getAllSettingsFocusables();
-                            if (focusables.length > 0) {
-                                focusables[0].focus();
-                                focusables[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                            }
-                        }, 50);
-                    }
+                if (a === back) { if (dir === 'up') this.focus(panel[panel.length - 1] || active); else if (dir === 'left') this.focus(active); return; }
+                if (!panel.includes(a)) return this.focus(active);
+                const r = this.box(a), mid = q => (q.l + q.r) / 2, all = panel.filter(e => e !== a).map(e => ({ e, q: this.box(e) }));
+                let to = null;
+                if (dir === 'up' || dir === 'down') {   // the nearest row that way, then whatever in it is closest
+                    const down = dir === 'down', way = all.filter(x => down ? x.q.t >= r.b - 4 : x.q.b <= r.t + 4);
+                    const near = way.reduce((m, x) => !m || (down ? x.q.t < m.q.t : x.q.b > m.q.b) ? x : m, null);
+                    if (near) to = way.filter(x => x.q.t < near.q.b - 4 && x.q.b > near.q.t + 4).reduce((m, x) => !m || Math.abs(mid(x.q) - mid(r)) < Math.abs(mid(m.q) - mid(r)) ? x : m, null);
+                    if (!to && down) return this.focus(back);
                 } else {
-                    const isBackBtn = focusedEl && focusedEl.id === 'btnBackToTitle';
-                    const focusables = getAllSettingsFocusables();
-                    const currentIdx = focusables.indexOf(focusedEl);
-                    
-                    if (action === 'left') {
-                        const activeTab = document.querySelector('.settingsTab.active');
-                        if (activeTab) activeTab.focus();
-                    } else if (action === 'confirm') {
-                        if (focusedEl) focusedEl.click();
-                    } else if (action === 'up' && currentIdx > 0) {
-                        focusables[currentIdx - 1].focus();
-                        focusables[currentIdx - 1].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    } else if (action === 'down' && currentIdx < focusables.length - 1) {
-                        focusables[currentIdx + 1].focus();
-                        focusables[currentIdx + 1].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    }
+                    const s = dir === 'right' ? 1 : -1;
+                    to = all.filter(x => (mid(x.q) - mid(r)) * s > 4 && Math.min(r.b, x.q.b) - Math.max(r.t, x.q.t) > 4).reduce((m, x) => !m || (mid(x.q) - mid(m.q)) * s < 0 ? x : m, null);
+                    if (!to && s < 0) return this.focus(active);
                 }
+                if (to) this.focus(to.e);
             }
-        }
-
+        };
 
         // ==================== FIGHTER CLASS ====================
         class Fighter {
@@ -8309,50 +8337,8 @@
             const p1Actions = getPlayerActionState(1);
             const p1Edges = getActionEdges(lastP1Actions, p1Actions);
 
-            // Title / Settings navigation using bindings
-            if (currentScreen === 'title') {
-                if (p1Edges.up) handleMenuNavAction('up');
-                if (p1Edges.down) handleMenuNavAction('down');
-                if (isConfirmEdge(p1Edges)) handleMenuNavAction('confirm');
-            } else if (currentScreen === 'settings') {
-                // While rebinding, ignore navigation actions so gamepad presses are captured.
-                if (!settingsListeningFor && !isSettingsNavSuppressed()) {
-                    if (p1Edges.up) handleMenuNavAction('up');
-                    if (p1Edges.down) handleMenuNavAction('down');
-                    if (p1Edges.left) handleMenuNavAction('left');
-                    if (p1Edges.right) handleMenuNavAction('right');
-                    if (isConfirmEdge(p1Edges)) handleMenuNavAction('confirm');
-                    if (isBackEdge(p1Edges)) handleMenuNavAction('back');
-                }
-            }
-
-            // Pause menu navigation (when paused)
-            if (gameState === 'paused' && currentScreen === 'game') {
-                if (p1Edges.up) navigatePauseMenu(-1);
-                if (p1Edges.down) navigatePauseMenu(1);
-                if (isConfirmEdge(p1Edges)) activatePauseMenuSelection();
-                // Back acts like resume
-                if (isBackEdge(p1Edges)) togglePause();
-            }
-
-            // Dialog / end screens: confirm/back can advance
-            const actionEdge = isConfirmEdge(p1Edges) || isBackEdge(p1Edges);
-            if (actionEdge && currentScreen === 'game') {
-                if (gameState === 'dialog') {
-                    advanceDialog();
-                } else if (gameState === 'gameOver' || gameState === 'victory') {
-                    restartGame();
-                }
-            }
-
-            // Pause toggle in game via configured pause action
-            if (p1Edges.pause && currentScreen === 'game') {
-                if (gameState === 'gameOver' || gameState === 'victory') {
-                    restartGame();
-                } else if (gameState === 'fighting' || gameState === 'paused') {
-                    togglePause();
-                }
-            }
+            // Menus, dialog and pause by controller (keys: see the keydown listener)
+            PADMENU.tick(timestamp);
 
             if (gameState === 'fighting' || gameState === 'ko') {
                 // Slow motion during KO
@@ -8687,11 +8673,20 @@
                 showSettingsScreen();
             });
             
+            document.getElementById('btnAllGames').addEventListener('click', () => {
+                location.href = 'index.html';
+            });
+
             // Pause menu buttons
             document.getElementById('btnResume').addEventListener('click', () => {
                 togglePause();
             });
             
+            document.getElementById('btnPauseControllers').addEventListener('click', () => IdlePads.open());
+            document.getElementById('btnSetUpControllers').addEventListener('click', () => IdlePads.open());
+            IdlePads.canOffer = () => PADMENU.place() !== 'fighting';   // a new controller is not asked about in the middle of a fight
+            for (const t of ['gamepadconnected', 'gamepaddisconnected', 'idlepads']) window.addEventListener(t, refreshPadNames);
+
             document.getElementById('btnQuitToTitle').addEventListener('click', () => {
                 document.getElementById('pauseMenu').classList.add('hidden');
                 gameState = 'title';
@@ -8700,6 +8695,7 @@
             
             // Event listeners
             document.addEventListener('keydown', (e) => {
+                PADMENU.used = false;
                 // Debug Sequence - works on ALL screens (title, settings, gameplay)
                 if (e.key.length === 1) {
                     debugBuffer += e.key.toLowerCase();
@@ -8868,7 +8864,7 @@
 
                 // Dialog can be advanced with any key
                 if (gameState === 'dialog') {
-                    advanceDialog();
+                    if (!e.repeat) advanceDialog();
                     return;
                 }
 
@@ -8947,7 +8943,7 @@
                 // Pause toggle - use configurable keybinds only
                 const pauseBinds = getPlayerKeybinds(1);
                 const pauseBinds2 = getPlayerKeybinds(2);
-                if (isKeyBound(pauseBinds, 'pause', e.code) || isKeyBound(pauseBinds2, 'pause', e.code)) {
+                if (!e.repeat && (isKeyBound(pauseBinds, 'pause', e.code) || isKeyBound(pauseBinds2, 'pause', e.code))) {
                     togglePause();
                 }
 

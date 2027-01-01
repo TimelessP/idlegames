@@ -28,6 +28,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="application-name" content="IdleGames">
   <meta name="color-scheme" content="light dark">
+  <script src="gamepad.js"></script>
   <script type="module" src="assets/js/pwa.js" defer></script>
   <title>Prompt Chat Lab</title>
   <meta name="description" content="Chat with the AI model built into Chrome. No API keys and no server: it runs on your device.">
@@ -283,18 +284,23 @@ const LAYERS = {
   _close() { const l = this.stack.pop(); if (!l) return; l.el.remove(); if (l.onClose) l.onClose(); this.apply(); if (l.prev && document.contains(l.prev)) l.prev.focus({ preventScroll: true }); },
   apply() { const n = this.stack.length; $('#sheets').classList.toggle('on', n > 0); this.stack.forEach((l, i) => { l.el.hidden = i !== n - 1; }); $('#app').inert = n > 0; },
 };
-const GAMEPAD = {
-  prev: [], depth: [], raf: 0,
-  init() { addEventListener('gamepadconnected', () => { if (!this.raf) this.loop(); toast('Controller connected: D-pad to move, A to choose, B to go back.'); }); },
-  focusables() { const root = LAYERS.top() ? LAYERS.top().el : $('#app'); return $$('button:not([disabled]), textarea:not([disabled]), a[href]', root).filter(e => e.offsetParent !== null); },
-  move(d) { const f = this.focusables(); if (!f.length) return; const i = f.indexOf(document.activeElement); const n = f[Math.max(0, Math.min(f.length - 1, i < 0 ? 0 : i + d))]; n.focus(); n.scrollIntoView({ block: 'nearest' }); },
-  fire(b) { if (b === 12 || b === 14) this.move(-1); else if (b === 13 || b === 15) this.move(1); else if (b === 0) { const a = document.activeElement; if (a && a !== document.body && a.click) a.click(); } else if (b === 1 && LAYERS.stack.length) LAYERS.back(); },
-  loop() {
-    this.raf = requestAnimationFrame(() => this.loop());
-    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : []; if (!pads.length) return;
-    const gp = pads[0], now = gp.buttons.map(x => x.pressed), ay = gp.axes[1] || 0; now[12] = now[12] || ay < -.6; now[13] = now[13] || ay > .6;
-    now.forEach((on, i) => { if (on && !this.prev[i]) this.depth[i] = LAYERS.stack.length; if (!on && this.prev[i] && this.depth[i] === LAYERS.stack.length) this.fire(i); });
-    this.prev = now;
+const GAMEPAD = {   // moving, holding and letting go come from gamepad.js §7
+  raf: 0, last: 0,
+  init() { addEventListener('gamepadconnected', e => { if (!this.raf) this.loop(performance.now()); toast(IdlePads.say('Controller connected: D-pad to move, {A} to choose, {B} to go back. {View} sets it up.', e.gamepad.id)); }); },
+  root: () => LAYERS.stack.length ? LAYERS.top().el : $('#app'),
+  fire(b) {
+    const open = LAYERS.stack.length, a = document.activeElement;
+    if (b === 0) { if (a && a !== document.body && this.root().contains(a)) a.click(); else IdlePads.move(this.root(), 'down'); }
+    else if (b === 1) { if (open) LAYERS.back(); }
+    else if (b === 8) IdlePads.open();
+    else if (open) { if (b === 9) history.go(-open); }
+  },
+  loop(t) {
+    this.raf = requestAnimationFrame(x => this.loop(x)); const dt = Math.min(.05, (t - this.last) / 1000); this.last = t;
+    const gp = IdlePads.pad(), did = IdlePads.read(gp, LAYERS.stack.length); if (!gp) return;
+    const ry = gp.axes[3] || 0; if (Math.abs(ry) > .2) IdlePads.scroll(this.root(), ry * 1100 * dt);
+    if (did.dir) IdlePads.move(this.root(), did.dir);
+    did.up.forEach(b => this.fire(b));
   },
 };
 
@@ -511,7 +517,7 @@ function openSettings() {
     paint();
     const sys = h('textarea', { class: 'ta', placeholder: DEFAULT_SYSTEM, 'aria-label': 'Instructions for the model' }); sys.value = CHAT.system;
     sys.addEventListener('input', () => { CHAT.system = sys.value; CHAT.save(); });
-    b.append(h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), seg),
+    b.append(h('div', { class: 'sec' }, h('h3', { text: 'Theme' }), seg), h('div', { class: 'sec' }, h('h3', { text: 'Controllers' }), h('button', { class: 'btn', type: 'button', text: 'Your controllers', onclick: () => IdlePads.open() })),
       h('div', { class: 'sec' }, h('h3', { text: 'Instructions for the model' }), h('p', { class: 'small', text: 'How the model should behave, for example “Answer like a pirate” or “Reply in French”. Leave empty for the default. Applies from the next session.' }), sys),
       h('div', { class: 'sec' }, h('h3', { text: 'Session' }), h('p', { class: 'small', text: 'Ending the session frees the memory it uses. Your chat is kept.' }),
         h('div', { class: 'bar' }, h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.power, 'End session'), disabled: !MODEL.session, onclick: () => { LAYERS.back(); setTimeout(() => MODEL.end(), 60); } }))));

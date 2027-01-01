@@ -101,6 +101,7 @@
 <meta name="description" content="A papercraft ink and watercolour RPG about seasons, wandering, and the paintings that remember them.">
 <title>Inkwash Seasons</title>
 <link rel="stylesheet" href="assets/fonts/kalam.css" />
+<script src="gamepad.js"></script>
 <script type="importmap">
 { "imports": { "three": "./assets/vendor/three/three.module.js" } }
 </script>
@@ -3549,6 +3550,7 @@ const UI = {
         btn('Audio', { cls: 'ui-wide', icon: svgIcon('speaker'), onClick: () => UI.audio() }),
         btn('Graphics', { cls: 'ui-wide', icon: svgIcon('frame'), onClick: () => UI.graphics() }),
         btn('Controls', { cls: 'ui-wide', icon: svgIcon('gamepad'), onClick: () => UI.controls() }),
+        btn('Controllers', { cls: 'ui-wide', icon: svgIcon('gamepad'), onClick: () => IdlePads.open() }),
         btn('Export JSON', { cls: 'ui-wide', icon: svgIcon('download'), onClick: () => UI.exportJson() }),
         btn('Import JSON', { cls: 'ui-wide', icon: svgIcon('upload'), onClick: () => UI.importJson() }),
         btn('About', { cls: 'ui-wide', icon: svgIcon('info'), onClick: () => UI.about() }),
@@ -3605,8 +3607,10 @@ const UI = {
             row('Quick items in tool bar', '1 - 9'), row('Return Stone', 'R'), row('Zoom', '+|-'), row('Main menu', 'M|Escape'), row('Back (in menus)', 'Escape'), row('Move through buttons', 'Tab'))),
           h('h3', { class: 'ui-h3', text: 'Gamepad' }),
           h('table', { class: 'ui-table' }, h('tbody', {},
-            row('Walk', 'Left stick'), row('Main nearby action / press focused button', 'A'), row('Attack nearest foe', 'X'), row('Bag', 'Y'), row('Tool bar focus', 'LB|RB'), row('Zoom', 'Right stick'),
-            row('Main menu', 'Start'), row('Journal', 'Back / View'), row('Back (in menus)', 'B'), row('Menu navigation', 'D-pad|LB / RB'))),
+            row('Walk', 'Left stick'), row('Main nearby action, or press the chosen button', IdlePads.n(0)), row('Back (in menus), or leave the tool bar', IdlePads.n(1)), row('Attack nearest foe', IdlePads.n(2)), row('Bag', IdlePads.n(3)),
+            row('Tool bar', `D-pad left, right|${IdlePads.n(4)}|${IdlePads.n(5)}`), row('Journal', 'D-pad up'), row('Worn and equipped', 'D-pad down'), row('Zoom', `Right stick|${IdlePads.n(6)}|${IdlePads.n(7)}`), row('Main menu, or close every menu', IdlePads.n(9)), row('Set up controllers', IdlePads.n(8)),
+            row('Move in menus', 'D-pad|Left stick'), row('Turn over the things in a bag', `D-pad left, right|${IdlePads.n(4)}|${IdlePads.n(5)}`), row('Scroll', 'Right stick'))),
+          btn('Set up controllers', { cls: 'ui-wide', icon: svgIcon('gamepad'), onClick: () => IdlePads.open() }),
           h('h3', { class: 'ui-h3', text: 'Options' }),
           checkbox('Auto-attack foes that come close', c.autoAttack, v => SETTINGS.set('controls', 'autoAttack', v)),
           checkbox('Show the current objective hint', c.showHint, v => { SETTINGS.set('controls', 'showHint', v); }),
@@ -3876,7 +3880,7 @@ const HUD = {
   tools(prox) {
     const nav = $('#tools'); if (!SAVE.S) { nav.innerHTML = ''; this.toolsSig = ''; return; }
     const quick = GAME.quickItems();
-    const sig = JSON.stringify([prox.map(a => [a.id, a.label, a.note || '']), quick.map(q => [q.key, q.n, q.label])]);
+    const sig = JSON.stringify([prox.map(a => [a.id, a.label, a.note || '']), quick.map(q => [q.key, q.n, q.label]), INPUT.padOn]);
     if (sig === this.toolsSig) return; this.toolsSig = sig;
     const focusedKey = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.tk : null;
     nav.innerHTML = '';
@@ -3892,7 +3896,7 @@ const HUD = {
     mk('worn', 'Worn', svgIcon('tunic'), () => UI.worn(), { hotkey: 'K' });
     mk('journal', 'Journal', svgIcon('journal'), () => UI.journal(), { hotkey: 'J' });
     if (prox.length) nav.append(h('hr', { class: 'ui-tools-sep', 'aria-hidden': 'true' }));
-    prox.forEach((a, i) => mk('p_' + a.id + '_' + i, a.label, svgIcon(...a.icon), () => { AUDIO.sfx('ui'); a.run(); }, { cls: 'is-prox' + (i === 0 && !a.note ? ' is-primary' : ''), note: a.note, hotkey: i === 0 ? 'E' : null }));
+    prox.forEach((a, i) => mk('p_' + a.id + '_' + i, a.label, svgIcon(...a.icon), () => { AUDIO.sfx('ui'); a.run(); }, { cls: 'is-prox' + (i === 0 && !a.note ? ' is-primary' : ''), note: a.note, hotkey: i === 0 ? INPUT.padOn ? IdlePads.badge(0) : 'E' : null }));
     if (quick.length) nav.append(h('hr', { class: 'ui-tools-sep', 'aria-hidden': 'true' }));
     quick.forEach((q, i) => mk('q_' + q.key, q.label, q.icon, q.run, { badge: q.n > 1 ? String(q.n) : '', hotkey: i < 9 ? String(i + 1) : null }));
     if (focusedKey) { const f = nav.querySelector(`[data-tk="${CSS.escape(focusedKey)}"]`); if (f) f.focus({ preventScroll: true }); }
@@ -3947,7 +3951,7 @@ const HUD = {
 //   A "press" only counts when it starts and ends on the same object.
 // =============================================================================
 const INPUT = {
-  keys: new Set(), keyCtx: {}, padCtx: {}, pointers: new Map(), pinch: null, padPrev: [], padRepeat: 0, padMove: { x: 0, z: 0 }, holdMove: null, zoomVel: 0,
+  keys: new Set(), keyCtx: {}, pointers: new Map(), pinch: null, padA: false, padIndex: -1, padOn: false, holdMove: null, zoomVel: 0,
   init() {
     const cv = R.renderer.domElement;
     cv.addEventListener('pointerdown', e => this.down(e));
@@ -3965,6 +3969,7 @@ const INPUT = {
     window.addEventListener('keydown', e => this.key(e, true));
     window.addEventListener('keyup', e => this.key(e, false));
     window.addEventListener('blur', () => { this.keys.clear(); this.clearMove(); });
+    IdlePads.canOffer = () => MODAL.isOpen() || !GAME.ready; // a new controller is not asked about while you are out walking
     document.addEventListener('pointerdown', () => AUDIO.start(), { capture: true });
   },
   zoom(f) { R.zoomTarget = clamp(R.zoomTarget * f, 9, 30); },
@@ -4040,6 +4045,7 @@ const INPUT = {
   key(e, isDown) {
     const k = e.key.toLowerCase(), ctx = MODAL.isOpen() ? 'm' + MODAL.stack.length : 'g';
     const moveKeys = ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'];
+    if (e.isTrusted && this.padOn) { this.padOn = false; GAME.proxDirty = true; }
     if (isDown) { if (!e.repeat) this.keyCtx[k] = ctx; } else this.keys.delete(k);
     const pressedHere = !isDown && this.keyCtx[k] === ctx; // press started and ended in the same place
     if (!isDown) delete this.keyCtx[k];
@@ -4073,45 +4079,39 @@ const INPUT = {
     let ix = 0, iy = 0; const K = this.keys;
     if (K.has('a') || K.has('arrowleft')) ix -= 1; if (K.has('d') || K.has('arrowright')) ix += 1;
     if (K.has('w') || K.has('arrowup')) iy += 1; if (K.has('s') || K.has('arrowdown')) iy -= 1;
-    // gamepad
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    let gp = null; for (const p of pads) if (p && p.connected) { gp = p; break; }
+    // gamepad, on top of gamepad.js (§7 there): buttons act on release in the modal (or the game) where they were pressed; held directions repeat
+    const gp = IdlePads.pad(), did = IdlePads.read(gp, MODAL.isOpen() ? MODAL.stack.length : GAME.ready ? 0 : -1), up = i => did.up.includes(i);
     let gx = 0, gy = 0;
     if (gp) {
-      const dz = SETTINGS.v.controls.deadzone, ax = v => Math.abs(v) < dz ? 0 : (v - Math.sign(v) * dz) / (1 - dz);
+      const dz = SETTINGS.v.controls.deadzone, ax = v => Math.abs(v) < dz ? 0 : (v - Math.sign(v) * dz) / (1 - dz), pressed = i => !!(gp.buttons[i] && gp.buttons[i].pressed), a = pressed(0);
       gx = ax(gp.axes[0] || 0); gy = -ax(gp.axes[1] || 0);
       const ry = ax(gp.axes[3] || 0);
-      const pressed = i => !!(gp.buttons[i] && gp.buttons[i].pressed), prev = this.padPrev, edge = i => pressed(i) && !prev[i];
-      const ctx = MODAL.isOpen() ? 'm' + MODAL.stack.length : 'g';
-      for (let i = 0; i < gp.buttons.length; i++) if (edge(i)) this.padCtx[i] = ctx;
-      const fire = i => !pressed(i) && prev[i] && this.padCtx[i] === ctx; // released, and pressed in this same context
-      if (edge(0) || edge(1) || edge(9)) AUDIO.start();
+      if (this.padIndex !== gp.index) { this.padIndex = gp.index; this.padA = a; HUD.toast(IdlePads.say('Controller ready: {A} to act, {B} to go back, {Start} for the menu. {View} sets it up.', gp.id), 4200); }
+      if (gp.buttons.some(b => b.pressed) || gx || gy) { AUDIO.start(); if (!this.padOn) { this.padOn = true; GAME.proxDirty = true; } }
       if (MODAL.isOpen()) {
         const top = MODAL.stack[MODAL.stack.length - 1];
-        let nav = 0, lr = 0; this.padRepeat -= dt;
-        if (edge(4)) this.focusStep(top.el, -1); if (edge(5)) this.focusStep(top.el, 1); // LB / RB step through buttons
-        if (edge(12) || edge(14)) nav = -1; if (edge(13) || edge(15)) nav = 1; if (edge(14)) lr = -1; if (edge(15)) lr = 1;
-        if (!nav && Math.abs(gy) > 0.6 && this.padRepeat <= 0) { nav = gy > 0 ? -1 : 1; this.padRepeat = 0.28; }
-        if (!lr && Math.abs(gx) > 0.6 && this.padRepeat <= 0) { lr = gx > 0 ? 1 : -1; this.padRepeat = 0.28; }
-        const ae = document.activeElement;
-        if (lr && ae && ae.type === 'range') { ae.value = +ae.value + lr * +ae.step; ae.dispatchEvent(new Event('input')); }
-        else if (lr && top.el.querySelector('.ui-car-stage')) top.el.dispatchEvent(new KeyboardEvent('keydown', { key: lr < 0 ? 'ArrowLeft' : 'ArrowRight', bubbles: true }));
-        else if (nav || lr) this.focusStep(top.el, nav || lr);
-        if (fire(0) && ae && top.el.contains(ae)) { if (ae.type === 'checkbox') ae.click(); else if (ae.tagName === 'BUTTON') ae.click(); }
-        if (fire(1) || fire(9)) MODAL.back();
+        const ae = document.activeElement, car = top.el.querySelector('.ui-car-stage'), flip = d => top.el.dispatchEvent(new KeyboardEvent('keydown', { key: d < 0 ? 'ArrowLeft' : 'ArrowRight', bubbles: true }));
+        if (did.dir) { // left and right turn over the things in a bag, unless there is a button that way
+          const lr = did.dir === 'left' ? -1 : did.dir === 'right' ? 1 : 0;
+          if (car && lr && (!ae || ae.closest('.ui-car-stage') || !top.el.contains(ae))) flip(lr); else if (!IdlePads.move(top.el, did.dir) && car && lr) flip(lr);
+        }
+        for (const [b, d] of [[4, -1], [5, 1]]) if (up(b)) { if (car) flip(d); else this.focusStep(top.el, d); }
+        if (ry) IdlePads.scroll(top.el, ry * 1000 * dt);
+        if (up(0)) { if (ae && top.el.contains(ae) && ae !== top.el) { if (ae.matches('button, a[href], input, select, summary')) ae.click(); } else IdlePads.move(top.el, 'down'); }
+        if (up(1)) MODAL.back(); if (up(9)) MODAL.closeAll();
       } else if (SAVE.S && GAME.ready && !GAME.loading) {
-        if (fire(0)) { const ae = document.activeElement; if (ae && $('#tools').contains(ae)) ae.click(); else GAME.primary(); }
-        if (fire(2)) COMBAT.playerAttack(COMBAT.nearestFoe(2.4));
-        if (fire(3)) UI.inventory();
-        if (fire(9)) UI.menu();
-        if (fire(8)) UI.journal();
-        if (edge(4) || edge(14)) this.focusStep($('#tools'), -1);
-        if (edge(5) || edge(15)) this.focusStep($('#tools'), 1);
-        if (pressed(12)) this.zoom(1 - dt); if (pressed(13)) this.zoom(1 + dt);
-        if (ry) this.zoom(1 + ry * dt * 1.5);
-      } else if (fire(9) || fire(0)) { if (!MODAL.isOpen()) UI.menu(); }
-      this.padPrev = gp.buttons.map(b => b.pressed);
-    }
+        const tools = $('#tools'), ae = document.activeElement, tool = ae && tools.contains(ae) ? ae : null;
+        if (up(0)) { if (tool) tool.click(); else GAME.primary(); }
+        if (up(1) && tool) tool.blur(); // back from the tool bar to the world
+        if (up(2)) COMBAT.playerAttack(COMBAT.nearestFoe(2.4));
+        if (up(3)) UI.inventory(); else if (up(12)) UI.journal(); else if (up(13)) UI.worn(); else if (up(9)) UI.menu();
+        if (up(4) || did.dir === 'left' && pressed(14)) this.focusStep(tools, -1);
+        if (up(5) || did.dir === 'right' && pressed(15)) this.focusStep(tools, 1);
+        const z = ry + (pressed(6) ? 1 : 0) - (pressed(7) ? 1 : 0); if (z) this.zoom(1 + z * dt * 1.5);
+      } else if (!GAME.loading && (up(9) || up(0))) UI.menu();
+      if (up(8)) IdlePads.open();
+      this.padA = a;
+    } else this.padIndex = -1;
     if (this.blocked()) return;
     const mx = clamp(ix + gx, -1, 1), my = clamp(iy + gy, -1, 1);
     if (Math.abs(mx) + Math.abs(my) > 0.01) { const w = this.toWorld(mx, my); PLAYER.move = w; this.kbMoving = true; }
@@ -4119,7 +4119,7 @@ const INPUT = {
     this.updateHold();
   },
   focusStep(root, d) {
-    const els = [...root.querySelectorAll('button:not([disabled]),input,textarea,select,[tabindex="0"]')].filter(el => el.offsetParent !== null);
+    const els = [...root.querySelectorAll('button:not([disabled]),a[href],input,textarea,select,[tabindex="0"]')].filter(el => el.offsetParent !== null);
     if (!els.length) return; const i = els.indexOf(document.activeElement);
     const n = els[i < 0 ? (d > 0 ? 0 : els.length - 1) : (i + d + els.length) % els.length];
     n.focus(); n.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -4557,7 +4557,7 @@ const GAME = {
     INPUT.poll(dt);
     if (!this.ready) { if (R.renderer && SAVE.S && !this.loading) R.render(); return; }
     R.U.uTime.value += dt;
-    const paused = MODAL.isOpen();
+    const paused = MODAL.isOpen() || IdlePads.isOpen;
     if (!paused) {
       this.updateDay(dt);
       PLAYER.update(dt);
