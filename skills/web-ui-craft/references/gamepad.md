@@ -1,8 +1,8 @@
 # Gamepad, and typing without a keyboard
 
-The working code is `index.html` §5 in the Idle Games repo: `GAMEPAD` (polling, focus, buttons) and `OSK` (on-screen keyboard). Copy from there and change the button table, rather than starting from a blank page. In a game with a world to move in, `chess.html` §18 and `sandfront3.html` §22 show the sticks as well.
+The working code is `index.html` §5 in the Idle Games repo: `PADS` (names and numbers of the buttons), `PADSET` (setting a controller up), `GAMEPAD` (polling, focus, buttons) and `OSK` (on-screen keyboard). Copy from there and change the button table, rather than starting from a blank page. In a game with a world to move in, `chess.html` §18 and `sandfront3.html` §22 show the sticks as well.
 
-Status, January 2027: `GAMEPAD` was played with a real controller by the user. `OSK` is new: its typing logic was tested without a browser, its handovers to a phone's own keyboard have not been tried on a real phone.
+Status, January 2027: `GAMEPAD` was played with a real controller by the user. `OSK` is new: its typing logic was tested without a browser, its handovers to a phone's own keyboard have not been confirmed on a real phone. `PADS` and `PADSET` were written after the user's controller came out swapped on Android; their logic was tested without a browser, and with pretend ones, not yet with the controller.
 
 ## The aim
 
@@ -24,12 +24,44 @@ Keep these the same on every page, so a hand that knows one game knows them all:
 | D-pad (12 to 15), left stick | move |
 | Right stick | scroll, or look round |
 
-Names follow Xbox. Other makers swap the letters, so a help page also says where each button sits ("A (bottom)"). Put that page within reach of the controller and list every button on it.
+Put a help page within reach of the controller and list every button on it, by the name printed on *this* controller and where it sits ("A (right)").
+
+## Which button is A? Nobody tells you
+
+Button 0 is *meant* to be the bottom one. In practice the user's one cheap controller sent 0 for A by USB on a laptop, and 0 for B by Bluetooth on an Android phone, with X and Y swapped as well. There, A is on the right.
+
+- **It cannot be detected.** The API has no labels. `mapping === 'standard'` is the browser's best guess. The `id` has no fixed format, differs by browser and connection, and cheap controllers share ids while their layouts differ. Use the id for a first suggestion at most.
+- **So ask, once:** choose the picture that looks like yours, press A, B, X, Y, then try them. Kept in `localStorage` as `idlegames-gamepads-v1`, by `gamepad.id`, and shared by every page on the origin:
+
+```json
+{"<gamepad.id>": {"layout": "nintendo", "map": [1, 0, 3, 2]}}
+```
+
+`map` is the number this controller sends for A, B, X, Y (on PlayStation: cross, circle, square, triangle). `layout` is `xbox`, `nintendo`, `ps` or `plain` and decides names and places. Read it with checks, never change the shape under the same key, and leave entries of other controllers alone.
+
+- **Translate once, in the loop** (`PADS.map(gp.id, raw)`), so the rest of the code speaks of 0 to 3 as A, B, X, Y by name.
+- **Never write a button's name into a message.** Use `PADS.n(0)`, or a PlayStation player is told to press A.
+- **The way in must work while the buttons are wrong.** On the help page X *or* Y starts the setup, and on the picture page any of the four chooses. Start cancels. Touch, mouse and keys work throughout.
+- **While asking, read the raw numbers,** and refuse the same button twice and a second controller.
+- **Offer it once.** The first time a controller nobody has met is *used* (not merely plugged in), and only when no sheet, keyboard or dragged card is in the way, ask "Set it up" or "Not now". Whatever closes that question means "not now", kept in `idlegames-gamepads-later-v1` (a list of ids). It stays in Settings under Controllers.
+
+## More than one controller
+
+In the launcher whoever presses a button has control. All controllers, connected or remembered, are listed with their own setup, and only the one being set up is heard meanwhile.
+
+For a multiplayer game (nothing here does this yet, so treat it as a plan):
+
+- **A player is a `gamepad.index`; a setup belongs to a `gamepad.id`.** Two controllers of the same model have the same id: they share one setup, and only the index tells them apart. Two cheap ones that share an id but differ in layout cannot both be right; say so rather than guess.
+- **Poll every controller with its own state** (`was`, `depth`, `dir`), each through `PADS.map(gp.id, raw)`. `GAMEPAD` in the launcher keeps one state only.
+- **Joining is a screen of its own:** "Press A to join", a colour or name for each player, and the setup offered there to a new controller. Nobody should be asked in the middle of a round.
+- **A controller that goes away** pauses the game and says whose it was. Its index may be given to another, so let that player join again with a press.
+- **Names of buttons differ per player:** `PADS.layout(id)`, not one name for all.
 
 ## The loop
 
 ```js
-const now = gp.buttons.map(b => b.pressed || b.value > .5), n = LAYERS.stack.length;   // triggers can report a value only
+const raw = gp.buttons.map(b => b.pressed || b.value > .5);   // triggers can report a value only
+const now = PADS.map(gp.id, raw), n = LAYERS.stack.length;     // by name from here on
 now.forEach((down, i) => {
   if (down && !was[i]) depth[i] = n;                          // where the press began
   if (!down && was[i] && depth[i] === n) fire(i);             // act on release, same layer only
@@ -78,6 +110,7 @@ Consoles lend a game their own keyboard. A browser cannot be relied on to, so th
 - Controller only, from arriving to leaving, including every sheet. Then the same after using the mouse.
 - Hold a direction through a long list. Hold a button while a sheet opens, and while leaving for another page.
 - Type half a word by controller, half on a USB keyboard. On a phone: half by controller, half by touch. Never two keyboards, never a lost letter.
+- The same controller by cable and by Bluetooth, on a laptop and on a phone.
 - Say plainly which of these nobody has tried.
 
 Simulating a controller in a test: see `testing.md` here and `../../game-testing/SKILL.md`.

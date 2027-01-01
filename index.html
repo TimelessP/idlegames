@@ -11,7 +11,8 @@
   §3 DATA .......... the catalogue; TAG_ORDER is the whole tag vocabulary
   §4 UTILITIES ..... DOM builder, SVG icons, toasts, storage
   §5 LAYERS/INPUT .. history-backed sheets (Back closes the top one), presses
-                     act on release, GAMEPAD (focus by place, repeat, buttons),
+                     act on release, PADS and PADSET (names, numbers and setup of
+                     controllers), GAMEPAD (focus by place, repeat, buttons),
                      OSK (on-screen keyboard for the gamepad)
   §6 STATE ......... favourites, filters, tags, my order, theme, parental wrapper,
                      play times
@@ -27,6 +28,8 @@
   launcher-theme ............. "system" | "light" | "dark"
   idlegames-parental-schedule  [{days:[0..6], from:"HH:MM", to:"HH:MM"}]
   idlegames-parental-v1 ...... owned by parental.js
+  idlegames-gamepads-v1 ...... which button is which on each controller, for every page to use: shape at PADS, §5
+  idlegames-gamepads-later-v1  ["<gamepad.id>", ...] controllers whose setup was offered once: never offered again
   idlegames-last-opened ...... (sessionStorage) "id": a controller starts from this card after a game
 ================================================================================
 -->
@@ -212,12 +215,21 @@ body.dragging, body.dragging * { cursor: grabbing !important; user-select: none;
 .pagefoot .btn { min-height: 44px; font-size: .95em; color: var(--text-2); }
 .pagefoot .thanks { flex-basis: 100%; display: flex; justify-content: center; padding-bottom: 6px; }   /* the coffee button gets a line of its own above the links */
 
+/* ---- setting up a controller: drawings to choose from, and one large one that says which button to press ---- */
+.padpic { display: block; width: 100%; height: auto; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.padpic text { fill: currentColor; stroke: none; font-size: 13px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+.padpic .f.on circle { fill: var(--accent); stroke: var(--accent); stroke-width: 7; } .padpic .f.on text { fill: var(--on-accent); }
+.padrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--r); } .padrow .what { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; } .padrow small { display: block; color: var(--text-2); }
+.padpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.padpick .btn { flex-direction: column; gap: 2px; padding: 10px; white-space: normal; text-align: center; } .padpick .btn > span { width: 100%; max-width: 170px; } .padpick small { color: var(--text-2); }
+.padask { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; } .padask > span { width: min(320px, 80%, 45vh); } .padask h2 { font-size: 1.5em; line-height: 1.2; } .padask .err { color: var(--bad); }
+
 /* ---- on-screen keyboard (OSK): docked at the bottom; the page above gives up var(--osk-h) for it ---- */
 .osk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1050; padding: 8px calc(8px + var(--safe-r)) calc(8px + var(--safe-b)) calc(8px + var(--safe-l)); background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -6px 24px rgba(0,0,0,.18); }
 .osk .keys { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 5px; max-width: 760px; margin: 0 auto; }
 .osk .key { position: relative; display: flex; align-items: center; justify-content: center; height: clamp(34px, calc(var(--app-h) * .075), 54px); min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); color: var(--text);
   font-size: 1.1em; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
-.osk .key:active { background: var(--accent-soft); } .osk .key[data-pad="RT"] { font-size: .85em; }
+.osk .key:active { background: var(--accent-soft); } .osk .key[data-act="sym"] { font-size: .85em; }
 .osk .key[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); } .osk .key.locked { box-shadow: inset 0 -4px 0 var(--accent); }
 html[data-pad] .osk .key.at { background: var(--accent); border-color: var(--accent); color: var(--on-accent); outline: 3px solid var(--accent); outline-offset: 1px; z-index: 1; }
 html[data-pad] .osk .key[data-pad]::after { content: attr(data-pad); position: absolute; right: 4px; top: 2px; font-size: 11px; line-height: 1.2; font-weight: 650; opacity: .8; }
@@ -1088,17 +1100,140 @@ const LAYERS = {
   _close() { const l = this.stack.pop(); if (!l) return; l.el.remove(); if (l.onClose) l.onClose(); this.apply(); if (l.prev && document.contains(l.prev)) l.prev.focus({ preventScroll: true }); if (l.then) l.then(); },
   apply() { const n = this.stack.length; $('#sheets').classList.toggle('on', n > 0); this.stack.forEach((l, i) => { l.el.hidden = i !== n - 1; }); $('#app').inert = n > 0; },
 };
+/** What is printed on a controller, and which button number each one really sends. A browser does not tell: the same controller
+    can send other numbers by cable than by Bluetooth, and cheap ones borrow each other's ids. So PADSET asks, and this remembers,
+    for every page of Idle Games (they share one storage):
+      idlegames-gamepads-v1   {"<gamepad.id>": {layout: "xbox"|"nintendo"|"ps"|"plain", map: [A, B, X, Y]}}
+      map holds the number this controller sends for A (or Cross), B (Circle), X (Square), Y (Triangle), in that order.
+    Code everywhere else speaks of 0 to 3 as A, B, X, Y by name, wherever they sit. A change of this shape needs a new key. */
+const PADS = {
+  KEY: 'idlegames-gamepads-v1', all: null,
+  LATER: 'idlegames-gamepads-later-v1', put_off: null,
+  /** n: names of buttons 0 to 9; at: where the first four sit */
+  LAYOUTS: {
+    xbox: { name: 'A at the bottom', line: 'Xbox and most others', n: ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Start'], at: ['bottom', 'right', 'left', 'top'] },
+    nintendo: { name: 'A on the right', line: 'Nintendo and many like it', n: ['A', 'B', 'X', 'Y', 'L', 'R', 'ZL', 'ZR', 'Select', 'Start'], at: ['right', 'bottom', 'top', 'left'] },
+    ps: { name: 'Shapes', line: 'PlayStation', n: ['✕', '○', '□', '△', 'L1', 'R1', 'L2', 'R2', 'Create', 'Options'], at: ['bottom', 'right', 'left', 'top'] },
+    plain: { name: 'Numbers, or nothing', line: 'We go by where they sit', n: ['Bottom button', 'Right button', 'Left button', 'Top button', 'L1', 'R1', 'L2', 'R2', 'Select', 'Start'], at: ['bottom', 'right', 'left', 'top'] },
+  },
+  load() {
+    if (this.all) return this.all; const v = store.json(this.KEY, {}); this.all = {};
+    if (v && typeof v === 'object') for (const [id, e] of Object.entries(v)) if (e && this.LAYOUTS[e.layout] && Array.isArray(e.map) && e.map.length === 4 && new Set(e.map).size === 4 && e.map.every(x => Number.isInteger(x) && x >= 0 && x < 64)) this.all[id] = e;
+    return this.all;
+  },
+  get(id) { return (id != null && Object.hasOwn(this.load(), id) && this.all[id]) || null; },
+  /** read again first: another page may have saved one meanwhile */
+  put(id, e) { this.all = null; this.load(); if (e) this.all[id] = e; else delete this.all[id]; return store.set(this.KEY, JSON.stringify(this.all)); },
+  // ---- more than one controller: each has its own setup, by id. Two of the same model have the same id, and so share one
+  asked() { if (!this.put_off) { const v = store.json(this.LATER, []); this.put_off = new Set(Array.isArray(v) ? v : []); } return this.put_off; },
+  later(id) { this.put_off = null; this.asked().add(id); store.set(this.LATER, JSON.stringify([...this.put_off])); },
+  isNew(id) { return !this.get(id) && !this.asked().has(id); },
+  /** id -> how many of it are connected */
+  connected() { const m = new Map(); for (const g of navigator.getGamepads ? navigator.getGamepads() : []) if (g && g.connected) m.set(g.id, (m.get(g.id) || 0) + 1); return m; },
+  /** the id without the numbers browsers put round it */
+  name(id) { return id.replace(/\s*\([^()]*(?:vendor:|standard gamepad)[^()]*\)\s*$/i, '').replace(/^[0-9a-f]{1,4}-[0-9a-f]{1,4}-/i, '').trim() || 'Controller'; },
+  /** the buttons by name, from the buttons by number */
+  map(id, raw) { const e = this.get(id); if (!e) return raw; const out = raw.slice(); for (const i of e.map) out[i] = false; e.map.forEach((i, name) => { out[name] = !!raw[i]; }); return out; },
+  /** a first suggestion only: the id says who made it, or who it pretends to be */
+  guess(id) { return /054c|dualshock|dualsense|playstation/i.test(id || '') ? 'ps' : /057e|nintendo|switch|joy-con|pro controller/i.test(id || '') ? 'nintendo' : 'xbox'; },
+  layout(id = GAMEPAD.id) { const e = this.get(id), g = this.guess(id); return this.LAYOUTS[e ? e.layout : g === 'ps' ? g : 'xbox']; },
+  n(i) { return this.layout().n[i]; },
+  /** "A (right)"; nothing in brackets where the name says it already */
+  where(i) { const l = this.layout(); return l === this.LAYOUTS.plain ? l.n[i] : `${l.n[i]} (${l.at[i]})`; },
+  badge(i) { return this.n(i).replace(' button', ''); },
+  /** a drawing of a controller; lit: the button to show */
+  picture(key, lit = -1) {
+    const l = this.LAYOUTS[key], XY = { bottom: [160, 69], right: [177, 52], left: [143, 52], top: [160, 35] }, low = key === 'ps' || key === 'plain', [dx, dy] = low ? [58, 50] : [84, 75];
+    const ring = ([x, y], r) => `<circle cx="${x}" cy="${y}" r="${r}"/>`;
+    return `<svg class="padpic" viewBox="0 0 220 130" aria-hidden="true" focusable="false"><path d="M62 18h96c30 0 44 24 50 56 5 28-2 44-16 44-16 0-24-26-42-30H70c-18 4-26 30-42 30-14 0-21-16-16-44 6-32 20-56 50-56z"/>
+      <path d="M${dx - 4} ${dy - 11}h8v7h7v8h-7v7h-8v-7h-7v-8h7z"/>${ring(low ? [86, 74] : [58, 44], 11)}${ring([134, 75], 11)}<path d="M96 44h8M116 44h8"/>
+      ${l.at.map((at, i) => { const [x, y] = XY[at]; return `<g class="f${i === lit ? ' on' : ''}" data-f="${i}">${ring([x, y], 10)}${key === 'plain' ? '' : `<text x="${x}" y="${y}">${l.n[i]}</text>`}</g>`; }).join('')}</svg>`;
+  },
+};
+
+/** Setting a controller up, in steps: choose the picture that looks like it, press four buttons, try them. Saved on the way to "try".
+    A controller never seen before is offered this the first time it is used ("offer"), once: whatever closes that sheet means "not now".
+    Until it is done nobody knows which button is A, so in "offer" and "layout" any of the four chooses, and in "press" the numbers come in as they are. */
+const PADSET = {
+  TO: { shut: ['offer', 'layout'], offer: ['layout', 'shut'], layout: ['press', 'shut'], press: ['press', 'try', 'layout', 'shut'], try: ['layout', 'shut'] },
+  phase: 'shut', want: null, layout: null, id: null,   // want: the controller to set up, when it was named; id: the one that is answering
+  got: [], note: '', moved: false, body: null,
+  go(p) {
+    if (!this.TO[this.phase].includes(p)) { console.warn(`PADSET: no way from ${this.phase} to ${p}`); return; }
+    this.phase = p; this.moved = false; GAMEPAD.first = true;   // whatever is held now belongs to the step before
+    if (p === 'layout') { this.id = null; this.got = []; this.note = ''; }
+    if (p !== 'shut') this.draw();
+  },
+  open(id = null, from = 'layout') {
+    if (this.phase !== 'shut') return; this.want = id;
+    LAYERS.open('Set up a controller', (b, layer) => { this.body = b; this.go(from); layer.then = () => this.refresh(); }, { tag: 'padset', onClose: () => this.go('shut') });
+  },
+  offer(id) { PADS.later(id); this.open(id, 'offer'); },
+  /** controllers came, went or changed hands: draw again what speaks of them */
+  refresh() { if (this.phase !== 'shut') return this.draw(); const t = LAYERS.top(); if (t && t.tag === 'pad') t.draw(); },
+  choose(key) { this.layout = key; this.id = this.want || (GAMEPAD.on ? GAMEPAD.id : null); this.go('press'); },
+  /** a button came up; true: dealt with here */
+  button(b) {
+    if (b >= 12 && b <= 15) return true;   // the D-pad moves, as everywhere
+    if (this.phase === 'layout' || this.phase === 'offer') { if (b < 4) GAMEPAD.press(); else if (b === 8 || b === 9) LAYERS.back(); return true; }
+    if (this.phase === 'press') { if (b === 9 && GAMEPAD.std) LAYERS.back(); else this.take(b); return true; }
+    if (b === 9) LAYERS.back(); else if (b === 8) this.go('layout'); else if (b === 0 && this.moved) GAMEPAD.press();
+    return true;
+  },
+  take(b) {
+    const n = PADS.LAYOUTS[this.layout].n, was = this.got.indexOf(b);
+    if (this.id && this.id !== GAMEPAD.id) this.note = 'That was another controller. Keep to the one you began with.';
+    else if (was >= 0) this.note = `That is the button you pressed for ${n[was]}.`;
+    else { this.id = GAMEPAD.id; this.got.push(b); this.note = ''; }
+    if (this.got.length < 4) return this.go('press');
+    if (!PADS.put(this.id, { layout: this.layout, map: this.got.slice() })) toast('This browser would not save the setup. It lasts until you leave.', 'error');
+    this.go('try');
+  },
+  /** "try": the drawing shows what is held down */
+  light(now) { for (const g of $$('.f', this.body)) g.classList.toggle('on', !!now[g.dataset.f]); },
+  draw() {
+    const b = this.body, l = PADS.LAYOUTS[this.layout], here = GAMEPAD.pick(), i = this.got.length, which = this.want || GAMEPAD.id; b.replaceChildren();
+    if (this.phase === 'offer') {
+      b.append(h('div', { class: 'padask' }, h('h2', { text: 'A new controller' }), h('p', { text: PADS.name(this.want) }),
+        h('p', { text: 'Controllers differ in which button is A. Set this one up now, and it is right from here on. Or leave it for later: it is in Settings, under Controllers.' })),
+      h('div', { class: 'bar' }, h('button', { class: 'btn primary', type: 'button', text: 'Set it up', 'data-autofocus': true, onclick: () => this.go('layout') }), h('span', { class: 'grow' }),
+        h('button', { class: 'btn', type: 'button', text: 'Not now', onclick: () => LAYERS.back() })),
+      h('p', { text: 'On the controller: left and right move, and any of the four round buttons chooses.' }));
+    } else if (this.phase === 'layout') {
+      const like = (PADS.get(which) || {}).layout || PADS.guess(which);
+      b.append(h('p', { text: 'Which one looks like yours? Look at the four round buttons on the right.' }),
+        h('div', { class: 'padpick' }, Object.entries(PADS.LAYOUTS).map(([k, o]) => h('button', { class: 'btn', type: 'button', 'data-autofocus': k === like, onclick: () => this.choose(k) },
+          h('span', { html: PADS.picture(k) }), h('b', { text: o.name }), h('small', { text: o.line })))),
+        h('p', { text: 'On the controller: move with the D-pad, and choose with any of the four round buttons. Start goes back.' }));
+    } else if (this.phase === 'press') {
+      const plain = this.layout === 'plain';
+      b.append(h('div', { class: 'padask' }, h('span', { html: PADS.picture(this.layout, i) }),
+        h('h2', { role: 'status', text: plain ? `Press the ${l.at[i]} button` : `Press ${l.n[i]}` }), h('p', { text: `${plain ? '' : `It is the ${l.at[i]} one. `}Button ${i + 1} of 4.` }),
+        this.note ? h('p', { class: 'err', role: 'alert', text: this.note }) : null, here ? null : h('p', { class: 'err', text: this.want ? `Waiting for ${PADS.name(this.want)}. Is it still connected?` : 'Waiting for a controller. Press any button on it to wake it up.' })),
+      h('div', { class: 'bar' }, h('button', { class: 'btn', type: 'button', text: 'Cancel (Start)', 'data-autofocus': true, onclick: () => LAYERS.back() }), h('span', { class: 'grow' }),
+        h('button', { class: 'btn', type: 'button', text: 'Start again', onclick: () => this.go('layout') })));
+    } else {
+      b.append(h('div', { class: 'padask' }, h('span', { html: PADS.picture(this.layout) }), h('h2', { role: 'status', text: 'All set. Try them' }),
+        h('p', { text: 'Press each button: the same one should light up here. This is remembered for this controller on this device. By cable and by Bluetooth can count as two.' })),
+      h('div', { class: 'bar' }, h('button', { class: 'btn primary', type: 'button', text: `Done (${l.n[9]})`, 'data-autofocus': true, onclick: () => LAYERS.back() }), h('span', { class: 'grow' }),
+        h('button', { class: 'btn', type: 'button', text: `Start again (${l.n[8]})`, onclick: () => this.go('layout') })));
+    }
+    const f = $('[data-autofocus]', b); if (f) f.focus({ preventScroll: true });
+  },
+};
+
 /** A controller alone can do everything here except fill in passwords and times (it types in the boxes marked data-osk). In the list the D-pad goes card by card, and what sits on a card
     (favourite, documentary, tags, moving it) is in its own sheet, on Y. Buttons act on release, in the layer where they were
     pressed; directions act at once and repeat while held. openPadHelp() in §8 lists the buttons: keep the two in step. */
 const GAMEPAD = {
-  idx: -1, first: true,           // the controller in use; first: its next frame only notes what is already held down
+  idx: -1, id: null, std: false, first: true,   // the controller in use, and whether its numbers should follow the standard; first: its next frame only notes what is already held down
   was: [], depth: [],             // buttons last frame, and the layer each was pressed in
   dir: null, dirDepth: 0, next: 0, again: 0, last: 0, rest: 0, raf: 0,
-  on: false, drift: false,        // on: the last input was the controller; drift: the list may have moved under the focus since it was last placed
+  shown: null, on: false, drift: false,   // shown: the controller the open sheet speaks of; on: the last input was the controller; drift: the list may have moved under the focus since it was last placed
   init() {
-    addEventListener('gamepadconnected', () => { this.start(); toast('Controller connected. A opens, X favourites, Y shows more, View lists every button.', 'info', 5000); });
-    addEventListener('gamepaddisconnected', () => { OSK.close(); toast('Controller disconnected.'); });
+    addEventListener('gamepadconnected', () => { this.start(); this.pick(); PADSET.refresh(); if (PADSET.phase !== 'shut') return; const n = i => PADS.n(i);
+      toast(PADS.get(this.id) ? `Controller connected. ${n(0)} opens, ${n(2)} favourites, ${n(3)} shows more, ${n(8)} lists every button.` : PADS.isNew(this.id) ? 'A new controller is connected.' : `Controller connected. ${n(8)} lists the buttons, and sets them up if they seem swapped.`, 'info', 6000); });
+    addEventListener('gamepaddisconnected', () => { OSK.close(); this.pick(); PADSET.refresh(); toast('Controller disconnected.'); });
     addEventListener('pageshow', () => { this.first = true; });   // back from a game: a button still held does nothing here
     for (const t of ['pointerdown', 'keydown']) addEventListener(t, () => { this.on = false; delete document.documentElement.dataset.pad; }, true);
     $('#grid').addEventListener('click', e => { const c = e.target.closest('.go') && e.target.closest('.card'); if (c) try { sessionStorage.setItem(LS.opened, c.dataset.id); } catch (err) { /* ignore */ } });
@@ -1107,26 +1242,33 @@ const GAMEPAD = {
   start() { if (!this.raf) this.raf = requestAnimationFrame(t => this.loop(t)); },
   /** the controller in use: another one takes over when a button goes down on it while this one rests */
   pick() {
-    const all = (navigator.getGamepads ? [...navigator.getGamepads()] : []).filter(g => g && g.connected), std = all.filter(g => g.mapping === 'standard'), list = std.length ? std : all;
+    const all = (navigator.getGamepads ? [...navigator.getGamepads()] : []).filter(g => g && g.connected), std = all.filter(g => g.mapping === 'standard' || PADS.get(g.id));
+    const list = PADSET.want && (PADSET.phase === 'press' || PADSET.phase === 'try') ? all.filter(g => g.id === PADSET.want) : std.length && PADSET.phase === 'shut' ? std : all;   // the one being set up is the only one heard
     const busy = g => g.buttons.some(b => b.pressed), cur = list.find(g => g.index === this.idx);
     const gp = cur && busy(cur) ? cur : list.find(g => g !== cur && busy(g)) || cur || list[0] || null;
     if (gp && gp.index !== this.idx) { this.idx = gp.index; this.first = true; }
+    this.id = gp ? gp.id : null; this.std = !!gp && gp.mapping === 'standard';
     return gp;
   },
   loop(t) {
     this.raf = requestAnimationFrame(x => this.loop(x));
     const dt = Math.min(.05, (t - this.last) / 1000); this.last = t;
     const gp = this.pick(); if (!gp || !document.hasFocus()) { this.first = true; return; }   // someone may be playing in another window
-    const now = gp.buttons.map(b => b.pressed || b.value > .5), kb = !!OSK.input, n = LAYERS.stack.length + (kb ? .5 : 0), [lx = 0, ly = 0, , ry = 0] = gp.axes, th = this.dir ? .4 : .6;
+    const raw = gp.buttons.map(b => b.pressed || b.value > .5), now = PADSET.phase === 'press' ? raw : PADS.map(gp.id, raw), kb = !!OSK.input, n = LAYERS.stack.length + (kb ? .5 : 0), [lx = 0, ly = 0, , ry = 0] = gp.axes, th = this.dir ? .4 : .6;
     const dir = now[12] ? 'up' : now[13] ? 'down' : now[14] ? 'left' : now[15] ? 'right'
       : Math.max(Math.abs(lx), Math.abs(ly)) < th ? null : Math.abs(ly) >= Math.abs(lx) ? (ly < 0 ? 'up' : 'down') : (lx < 0 ? 'left' : 'right');
     const acting = !!dir || now.some(Boolean);
+    if (acting && PADS.isNew(gp.id) && !LAYERS.top() && !OSK.input && !ARRANGE.held && !ARRANGE.s) {   // never seen before, and nobody is in the middle of something
+      this.on = true; document.documentElement.dataset.pad = ''; PADSET.offer(gp.id); this.first = true; return;
+    }
+    if (this.shown !== gp.id) { this.shown = gp.id; PADSET.refresh(); }   // it changed hands
     let stale = this.first; this.first = false;
     if (!this.on && (acting || Math.abs(ry) > .5)) {   // taking over from mouse, touch or keys: the first press shows where we are, if nothing did
       this.on = true; document.documentElement.dataset.pad = '';
       if (acting && this.lost()) { this.land(); stale = true; }
     }
     if (stale) { this.was = now; this.depth = now.map(() => -1); this.dir = dir; this.dirDepth = n; this.next = Infinity; return; }
+    if (PADSET.phase === 'try') PADSET.light(now);
     // n is the layer, and half a layer more with the keyboard open: what was pressed before it opened or closed does nothing after
     now.forEach((down, i) => {
       const mine = kb && OSK.repeats(i), went = down && !this.was[i]; if (went) this.depth[i] = n;
@@ -1178,6 +1320,7 @@ const GAMEPAD = {
   home() { const m = $('#main'), c = $('#grid:not([hidden]) .go') || $('#empty .btn'); this.go(c); m.scrollTop = 0; if (c && c.getBoundingClientRect().top > m.getBoundingClientRect().bottom - 60) this.go(c); },
   nav(dir) {
     if (OSK.input) return OSK.move(dir);
+    PADSET.moved = true;
     const held = !LAYERS.top() && ARRANGE.held;
     if (held) { const n = ARRANGE.cols(); return ARRANGE.step({ up: -n, down: n, left: -1, right: 1 }[dir]); }
     if (this.regain()) return;
@@ -1209,6 +1352,8 @@ const GAMEPAD = {
   fire(b) {
     if (OSK.input) { if (OSK.button(b) || b !== 8) return; OSK.close(); }   // only View goes past the keyboard
     const top = LAYERS.top();
+    if (top && top.tag === 'padset' && PADSET.button(b)) return;
+    if (top && top.tag === 'pad' && (b === 2 || b === 3)) return PADSET.open(this.id);   // either one: they may be swapped
     if (b === 9) return top ? LAYERS.closeAll() : this.free() && openSettings();                    // Start
     if (b === 8) return top && top.tag === 'pad' ? LAYERS.back() : this.free() && openPadHelp();    // View
     if (b === 1) return top ? LAYERS.back() : ARRANGE.held ? this.settle(true) : this.home();       // B
@@ -1218,11 +1363,11 @@ const GAMEPAD = {
     if (b === 4 || b === 5) { LIST.cycleType(b === 5 ? 1 : -1); return this.home(); }
     if (b === 6 || b === 7) { LIST.cycleTag(b === 7 ? 1 : -1); return this.home(); }
     if (this.regain()) return;
-    const c = this.card(); if (!c) return toast('Move to a game or tool first: X makes it a favourite, Y shows more.');
+    const c = this.card(); if (!c) return toast(`Move to a game or tool first: ${PADS.n(2)} makes it a favourite, ${PADS.n(3)} shows more.`);
     if (b === 2) { $('.fav', c).click(); this.drift = true; } else openCard(c.dataset.id);
   },
   /** a card in the air wants putting down before anything else */
-  free() { if (!ARRANGE.held || LAYERS.top()) return true; toast('Put the card down first: A drops it, B puts it back.'); return false; },
+  free() { if (!ARRANGE.held || LAYERS.top()) return true; toast(`Put the card down first: ${PADS.n(0)} drops it, ${PADS.n(1)} puts it back.`); return false; },
   settle(back) { const c = ARRANGE.held.card; if (back) ARRANGE.putBack(); else ARRANGE.drop(); this.drift = false; $('.go', c).focus({ preventScroll: true }); },
   press() {
     if (this.regain()) return;
@@ -1236,7 +1381,7 @@ const GAMEPAD = {
 };
 
 // ---- OSK: an on-screen keyboard for the controller. A box opts in with data-osk; GAMEPAD opens it with A.
-//      Made to be lifted into other pages: it needs h(), the .osk styles in §1, the colour tokens, and a page that leaves
+//      Made to be lifted into other pages: it needs h(), PADS for the names on its keys, the .osk styles in §1, the colour tokens, and a page that leaves
 //      var(--osk-h) free at the bottom. The text stays in the real box, which keeps the focus, and the last device used decides:
 //      a real key closes this and types into the box; a touch on the box closes this and brings the device's own keyboard.
 const OSK = {
@@ -1244,9 +1389,10 @@ const OSK = {
   shift: 0, sym: false, short: 0, hushed: new Map(),               // shift: 0 off, 1 next letter, 2 locked; hushed: box -> the inputmode it had
   ABC: ['1234567890', 'qwertyuiop', "asdfghjkl'", 'zxcvbnm,.-'],
   SYM: ['1234567890', '!"#$%&*()£', '@/\\|?:;_+=', '[]{}<>~^`€'],   // with ABC: every printable ASCII character
-  /** the bottom row: what it does, its width in columns, its name, the controller button that does the same, its picture (or words) */
-  ACTS: [['shift', 1, 'Shift', 'LT', 'M12 4 4 12h4v7h8v-7h4z'], ['sym', 1, 'Symbols', 'RT', null], ['space', 3, 'Space', 'Y', 'M5 10v4h14v-4'], ['left', 1, 'Cursor left', 'LB', 'M15 6l-6 6 6 6'],
-    ['right', 1, 'Cursor right', 'RB', 'M9 6l6 6-6 6'], ['erase', 1, 'Delete', 'X', 'M9 5h12v14H9l-6-7zM12.5 9.5l5 5M17.5 9.5l-5 5'], ['done', 2, 'Done', 'Start', 'M20 6 9 17l-5-5']],
+  /** the bottom row: what it does, its width in columns, its name, the number of the controller button that does the same, its picture (or words) */
+  badge: i => PADS.badge(i),
+  ACTS: [['shift', 1, 'Shift', 6, 'M12 4 4 12h4v7h8v-7h4z'], ['sym', 1, 'Symbols', 7, null], ['space', 3, 'Space', 3, 'M5 10v4h14v-4'], ['left', 1, 'Cursor left', 4, 'M15 6l-6 6 6 6'],
+    ['right', 1, 'Cursor right', 5, 'M9 6l6 6-6 6'], ['erase', 1, 'Delete', 2, 'M9 5h12v14H9l-6-7zM12.5 9.5l5 5M17.5 9.5l-5 5'], ['done', 2, 'Done', 9, 'M20 6 9 17l-5-5']],
   init() {
     addEventListener('pointerdown', e => { if (!this.el || !this.el.contains(e.target)) { this.close(); this.unhush(e); } }, true);
     addEventListener('keydown', e => {
@@ -1285,10 +1431,10 @@ const OSK = {
   fit() { document.documentElement.style.setProperty('--osk-h', `${this.el.offsetHeight}px`); },
 
   build() {
-    const key = (o, badge) => { o.el = h('button', { class: 'key', type: 'button', tabindex: '-1', style: `grid-column: span ${o.w}`, 'data-pad': badge, 'aria-label': o.name, onclick: () => { this.at = o; this.col = o.c; this.hit(o); } }); return o; };
+    const key = o => { o.el = h('button', { class: 'key', type: 'button', tabindex: '-1', style: `grid-column: span ${o.w}`, 'data-act': o.act, 'aria-label': o.name, onclick: () => { this.at = o; this.col = o.c; this.hit(o); } }); return o; };
     this.rows = this.ABC.map((row, r) => [...row].map((_, c) => key({ r, c, w: 1 })));
     let c = 0;
-    this.rows.push(this.ACTS.map(([act, w, name, badge, d]) => { const o = key({ r: 4, c, w, act, name }, badge); c += w;
+    this.rows.push(this.ACTS.map(([act, w, name, badge, d]) => { const o = key({ r: 4, c, w, act, name, b: badge }); c += w;
       if (d) o.el.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`; return o; }));
     this.el = h('div', { class: 'osk', role: 'group', 'aria-label': 'On-screen keyboard', hidden: true }, h('div', { class: 'keys' }, this.rows.flat().map(o => o.el)));
     this.el.addEventListener('mousedown', e => e.preventDefault());   // pressing a key here never takes the focus from the box
@@ -1298,7 +1444,7 @@ const OSK = {
   char(o) { const ch = (this.sym ? this.SYM : this.ABC)[o.r][o.c]; return this.shift && !this.sym ? ch.toUpperCase() : ch; },
   paint() {
     for (const o of this.rows.flat()) {
-      o.el.classList.toggle('at', o === this.at);
+      o.el.classList.toggle('at', o === this.at); if (o.act) o.el.dataset.pad = this.badge(o.b);
       if (!o.act) { const ch = this.char(o); if (o.el.textContent !== ch) o.el.textContent = ch; }
       else if (o.act === 'sym') { o.el.textContent = this.sym ? 'abc' : '#+='; o.el.setAttribute('aria-label', this.sym ? 'Letters' : 'Symbols'); }
       else if (o.act === 'shift') { o.el.setAttribute('aria-pressed', String(this.shift > 0)); o.el.classList.toggle('locked', this.shift === 2); o.el.setAttribute('aria-label', ['Shift', 'Shift, next letter', 'Shift, locked'][this.shift]); }
@@ -1766,7 +1912,7 @@ function openCard(id) {
         h('button', { class: 'btn wide', type: 'button', html: btnHTML(ICON.grip, STATE.sort === 'custom' ? 'Move this card' : 'Move (in My order)'), onclick: () => after(() => {
           if (STATE.sort !== 'custom') { STATE.sort = 'custom'; saveUI(); render(); }
           const c = card(); $('.grip', c).focus({ preventScroll: true }); ARRANGE.toggleHold(c); ARRANGE.reveal(c);
-          toast('D-pad moves the card, A drops it, B puts it back.', 'info', 5000);
+          toast(`D-pad moves the card, ${PADS.n(0)} drops it, ${PADS.n(1)} puts it back.`, 'info', 5000);
         }) }), vis),
       h('div', { class: 'sec' }, h('h3', { text: 'Show everything tagged' }),
         h('div', { class: 'bar' }, item.tags.map(t => h('button', { class: 'btn', type: 'button', text: t, 'aria-pressed': String(t === STATE.tag), onclick: () => after(() => setTag(t)) })))));
@@ -1774,12 +1920,27 @@ function openCard(id) {
 }
 
 function openPadHelp() {
-  const rows = [['D-pad, left stick', 'Move. Hold to keep going'], ['Right stick', 'Scroll'], ['A (bottom)', 'Open or press'], ['B (right)', 'Close a sheet, or back to the top of the list'],
-    ['X (left)', 'Favourite, on or off'], ['Y (top)', 'More for this card: documentary, tags, move it'], ['LB, RB', 'All, games or tools'], ['LT, RT', 'Previous or next tag'],
-    ['Start', 'Settings, or close every sheet'], ['View', 'This list'], ['To search', 'Press A on the search box for a keyboard. Its keys show the buttons that do the same']];
-  LAYERS.open('Controller', b => b.append(
-    h('dl', { class: 'pads' }, rows.flatMap(([k, t]) => [h('dt', { text: k }), h('dd', { text: t })])),
-    h('p', { text: 'The places in brackets are where the buttons sit, as their names differ between makers. Passwords and play times still need a keyboard or touch.' })), { tag: 'pad' });
+  LAYERS.open('Controllers', (b, layer) => {
+    layer.draw = () => {
+      const n = i => PADS.n(i), w = i => PADS.where(i), here = PADS.connected(), ids = [...new Set([...here.keys(), ...Object.keys(PADS.load())])].sort((x, y) => (y === GAMEPAD.id) - (x === GAMEPAD.id) || here.has(y) - here.has(x));
+      const row = id => { const e = PADS.get(id), c = here.get(id) || 0, mine = id === GAMEPAD.id;
+        const state = [mine ? 'In use' : c ? 'Connected' : 'Not connected', e ? `set up, ${PADS.LAYOUTS[e.layout].line}` : 'not set up', c > 1 ? `${c} alike, sharing one setup` : ''].filter(Boolean).join(' · ');
+        return h('div', { class: 'padrow' }, h('div', { class: 'what' }, h('b', { text: PADS.name(id) }), h('small', { text: state })),
+          c ? h('button', { class: 'btn' + (mine && !e ? ' primary' : ''), type: 'button', text: e ? 'Set up again' : 'Set up', 'aria-label': `Set up ${PADS.name(id)}`, 'data-autofocus': mine, onclick: () => PADSET.open(id) }) : null,
+          e ? h('button', { class: 'btn', type: 'button', text: 'Forget', 'aria-label': `Forget the setup of ${PADS.name(id)}`, onclick: () => { PADS.later(id); PADS.put(id, null); layer.draw(); toast('Forgotten. Its buttons are as the browser reports them.'); } }) : null); };
+      const rows = [['D-pad, left stick', 'Move. Hold to keep going'], ['Right stick', 'Scroll'], [w(0), 'Open or press'], [w(1), 'Close a sheet, or back to the top of the list'],
+        [w(2), 'Favourite, on or off'], [w(3), 'More for this card: documentary, tags, move it'], [`${n(4)}, ${n(5)}`, 'All, games or tools'], [`${n(6)}, ${n(7)}`, 'Previous or next tag'],
+        [n(9), 'Settings, or close every sheet'], [n(8), 'This list'], ['To search', `Press ${n(0)} on the search box for a keyboard. Its keys show the buttons that do the same`]];
+      b.replaceChildren(
+        h('div', { class: 'sec' }, h('h3', { text: 'Your controllers' }), ids.map(row),
+          h('p', { text: !here.size ? 'No controller found. Connect one and press any button on it.' : GAMEPAD.id ? `Buttons swapped, or named differently on yours? ${n(2)} or ${n(3)} sets up the one in your hands. Another one not listed? Press any button on it.` : 'Press any button on the one you want to use.' })),
+        h('div', { class: 'sec' }, h('h3', { text: 'What the buttons do' }),
+          h('dl', { class: 'pads' }, rows.flatMap(([k, t]) => [h('dt', { text: k }), h('dd', { text: t })])),
+          h('p', { text: 'Passwords and play times still need a keyboard or touch.' })));
+      if (layer.shown) { const f = $('[data-autofocus]', b) || $('button', layer.el); f.focus({ preventScroll: true }); } layer.shown = true;
+    };
+    layer.draw();
+  }, { tag: 'pad' });
 }
 
 function openSettings() {
@@ -1806,8 +1967,8 @@ function openSettings() {
       h('div', { class: 'sec' }, h('h3', { text: 'Parental controls' }),
         h('div', { class: 'bar' }, h('span', { class: 'status ' + st[0], html: st[1] + `<span>${st[2]}</span>` }), h('span', { class: 'grow' }),
           h('button', { class: 'btn', type: 'button', text: PARENTAL.enabled() ? 'Manage' : 'Set up', onclick: openParental }))),
-      h('div', { class: 'sec' }, h('h3', { text: 'Controller' }),
-        h('button', { class: 'btn', type: 'button', style: 'align-self:flex-start', html: btnHTML(ICON.games, 'What the buttons do'), onclick: openPadHelp })),
+      h('div', { class: 'sec' }, h('h3', { text: 'Controllers' }),
+        h('button', { class: 'btn', type: 'button', style: 'align-self:flex-start', html: btnHTML(ICON.games, 'Buttons and setup'), onclick: openPadHelp })),
       h('div', { class: 'sec' }, h('h3', { text: 'Share' }),
         h('button', { class: 'btn', type: 'button', html: btnHTML(ICON.share, 'Share this collection'), onclick: sharePage })),
       h('div', { class: 'sec' }, h('h3', { text: 'About' }),
@@ -1979,6 +2140,7 @@ function boot() {
   });
   addEventListener('storage', e => {
     if (e.key === LS.fav) { loadState(); LIST.cache.forEach((c, id) => LIST.paintFav(c, id)); }
+    if (e.key === PADS.KEY || e.key === PADS.LATER || e.key === null) { PADS.all = PADS.put_off = null; PADSET.refresh(); }
     if (e.key === LS.order || e.key === null) { ORDER.forget(); LIST.lastKey = null; }
     render();
   });
