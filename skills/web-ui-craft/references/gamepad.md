@@ -9,7 +9,7 @@ The working code, in the Idle Games repo:
 | Typing | `gamepad.js` §8, `KB` |
 | A world to move in | `chess.html` §18, `sandfront3.html` §22 |
 
-Status, January 2027: done. All 27 pages that read a controller follow this page, load `gamepad.js`, and are `gamepad: true` in the launcher's `DATA`. The launcher was played by USB and by Bluetooth on Android. The user passed the last of the pages by hand, typing included, on 1 January 2027. Pages without controller support stay without it for now.
+Status, January 2027: done. All 28 pages that read a controller follow this page, load `gamepad.js`, and are `gamepad: true` in the launcher's `DATA`. The launcher was played by USB and by Bluetooth on Android. The user passed the last of the pages by hand, typing included, on 1 January 2027. Pages without controller support stay without it for now.
 
 ## The aim
 
@@ -98,6 +98,8 @@ Buttons act on release. Directions act at once and repeat while held: a long lis
 - **The world goes on behind the controllers' sheet.** The sheet can be opened in the middle of a battle: stop the simulation while `IdlePads.isOpen`.
 - **Things scrolled behind a fixed bar** still have a place on screen. Look for a target on the same side of the scroll edge first, and cross only if there is none.
 - **Acting on what cannot be seen.** The right stick can scroll the focus away. Before acting or moving, bring the focus to something in view and stop there.
+- **Instructions for the wrong hands.** "Drag to move, tap them" tells a controller player nothing. Write both sentences and let `html[data-pad]` choose, and fill the names in again on `idlepads` `change`. `there-you-are.html` has `ways()` and a strip of buttons that shows only while a controller is in use.
+- **Two functions with one name.** A later `function move` in the same scope silently replaces the first, and the syntax check is happy. It once stopped the stick and D-pad in the controllers' own sheet, on every page, while the buttons went on working. After a change to `gamepad.js`, go through that sheet with the stick too.
 - **Text with no buttons** in a sheet: when there is nowhere to go, up and down scroll.
 - **A native `<select>`** cannot be worked by a controller. Let A step through the choices, or open a sheet of them.
 - **A press that does nothing** is a bug. Say why in a toast ("Put the card down first: A drops it, B puts it back").

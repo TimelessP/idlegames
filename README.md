@@ -34,6 +34,10 @@ Guide your border collie to herd fluffy sheep into their paddocks. Sort black an
 Turn-based artillery duel featuring rolling grenades, homing missiles, destructible terrain, and mobile-friendly controls.
 - **Tags:** Artillery, Physics, Multiplayer
 
+### 🔎 [There You Are](https://timelessp.github.io/idlegames/there-you-are.html)
+You get a picture of somebody, and a crowd without end to find them in: beach, market, winter fair, funfair and more. Pan and zoom wherever you like; they are never far away, and never doing the same thing twice in a row. Your finds go into an album.
+- **Tags:** Puzzle, Relaxing, 3D
+
 ### 🧩 [Fit the Shapes](https://timelessp.github.io/idlegames/fit-the-shapes.html)
 An endless block puzzle carved in sandstone. Lava, rubies, storm crystals, sunstones, bells, phoenix eggs and many other elements react when they meet, and every seed brings them in its own order. A tutorial lets you try each trick on its own small board.
 - **Tags:** Puzzle, Relaxing, 3D

@@ -256,11 +256,11 @@
       const [x = 0, y = 0] = g.axes, th = DIR.way ? .4 : .6;
       way = way || (now[12] ? 'up' : now[13] ? 'down' : now[14] ? 'left' : now[15] ? 'right' : Math.max(Math.abs(x), Math.abs(y)) < th ? null : Math.abs(y) >= Math.abs(x) ? (y < 0 ? 'up' : 'down') : x < 0 ? 'left' : 'right');
     }
-    if (way && way !== DIR.way) { move(way); DIR.next = t + 340; } else if (way && t > DIR.next) { move(way); DIR.next = t + 120; }
+    if (way && way !== DIR.way) { moveHere(way); DIR.next = t + 340; } else if (way && t > DIR.next) { moveHere(way); DIR.next = t + 120; }
     DIR.way = way;
   }
-  /** the nearest row that way, then whatever in it is closest; nowhere to go: scroll */
-  function move(way) {
+  /** in this sheet: the nearest row that way, then whatever in it is closest; nowhere to go: scroll. Not move() of §7, which is for the pages */
+  function moveHere(way) {
     S.moved = true; const a = focused() || UI.head, r = a.getBoundingClientRect(), list = [...UI.dialog.querySelectorAll('button')].filter(b => b !== a).map(b => ({ b, r: b.getBoundingClientRect() })), cx = q => (q.left + q.right) / 2; let to = null;
     if (way === 'up' || way === 'down') {
       const down = way === 'down', that = list.filter(x => down ? x.r.top >= r.bottom - 6 : x.r.bottom <= r.top + 6), near = that.reduce((m, x) => !m || (down ? x.r.top < m.r.top : x.r.bottom > m.r.bottom) ? x : m, null);
